@@ -862,12 +862,20 @@ def refresh_connections(connections_listbox, custom_dropdown=None, selected_conn
 
     # Update the custom dropdown if provided
     if custom_dropdown:
+        if selected_connection is not None:
+            set_selection = selected_connection.set
+        else:
+            # Fall back to the OptionMenu's own bound variable so callers
+            # that don't pass the StringVar still get working menu items.
+            var_name = str(custom_dropdown.cget("textvariable"))
+            set_selection = lambda value: custom_dropdown.setvar(var_name, value)
+
         menu = custom_dropdown["menu"]
         menu.delete(0, "end")  # Clear previous menu items
         for conn, color in connections:
             menu.add_command(
                 label=conn,
-                command=lambda c=conn: selected_connection.set(c),  # Update the StringVar directly
+                command=lambda c=conn: set_selection(c),  # Update the bound variable
                 foreground=color if color.startswith("#") else "#000000"
             )
 
