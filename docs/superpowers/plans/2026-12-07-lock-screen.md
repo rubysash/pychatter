@@ -117,7 +117,7 @@
 - Consumes: `LockScreen` (Task 2); `ChatApp.main_frame`, `ChatApp.root`, `ChatApp.send` (cleanup plan).
 - Produces: `ChatApp.lock: LockScreen`; `ChatApp.open_lock_settings() -> tk.Toplevel`, a dialog with fields for current password, new password and confirm, an idle-minutes `Spinbox` (0–120) and Save, which reports errors in-dialog with the exact texts from Task 1/2.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_upgrade_without_password_shows_create_view_first`: a fresh store gives a `ChatApp` whose `main_frame` isn't mapped and which shows the create view.
   - `test_starts_locked_when_password_set`.
   - `test_ctrl_l_locks`: unlock, generate `<Control-l>` on root, and it's locked.
@@ -125,9 +125,12 @@
   - `test_enter_while_locked_does_not_send`: stub `ChatApp.send`, lock, fire root `<Return>`, and the stub isn't called.
   - `test_lock_closes_settings_dialog`: after `open_lock_settings()` then `lock.lock()`, the dialog no longer exists (`winfo_exists() == 0`).
   - `test_message_received_while_locked_visible_after_unlock`: lock, deliver a message through `ChatServer`, pump; the DB has it; after unlocking the log text contains it.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Add the Lock button after Freeze and a "Lock Settings…" button after it. Bind Ctrl+L. In the window-level Enter handler, return early if `self.lock.is_locked`. Pass `on_lock` so locking destroys an open settings dialog. In `main()`, call `app.lock.start()` before `mainloop()`.
-- [ ] **Step 4: README:** add a "Lock screen" section covering what it does and doesn't protect (D1), Ctrl+L, idle setting and the forgotten-password command:
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.** Add the Lock button after Freeze and a "Lock Settings…" button after it. Bind Ctrl+L. In the window-level Enter handler, return early if `self.lock.is_locked`. Pass `on_lock` so locking destroys an open settings dialog. In `main()`, call `app.lock.start()` before `mainloop()`.
+- [x] **Step 4: README:** add a "Lock screen" section covering what it does and doesn't protect (D1), Ctrl+L, idle setting and the forgotten-password command:
   `.venv\Scripts\python -c "import sqlite3; c=sqlite3.connect('chat_app.db'); c.execute(\"DELETE FROM settings WHERE key='lock_password_hash'\"); c.commit()"`
-- [ ] **Step 5:** Set `APP_VERSION = "1.3.0"`, run the full suite, and launch the app: create a password, lock with Ctrl+L, unlock with Enter, and set idle to 1 minute and let it lock.
-- [ ] **Step 6: Commit** `feat: lock screen in ChatApp; v1.3.0`
+- [x] **Step 5:** Set `APP_VERSION = "1.3.0"`, run the full suite, and launch the app: create a password, lock with Ctrl+L, unlock with Enter, and set idle to 1 minute and let it lock.
+- [x] **Step 6: Commit** `feat: lock screen in ChatApp; v1.3.0`
+
+> **Done:** `b969c44`, `f8fe265`, `fe921be`. 167 tests passing (11 focus tests opt-in). Lock and Lock Settings… buttons, Ctrl+L, Enter guard and v1.3.0 are in. The Lock Settings dialog is in `lock_settings.py` (L-R2), and connection actions moved to `connections.py` to keep `app.py` at 295 lines. Review added: the window stays hidden until the lock is up at launch; a delete confirmed after the app has locked does nothing; sends still queued at close are saved as failures (L-R3). Step 5's manual launch is left for the user.
+
