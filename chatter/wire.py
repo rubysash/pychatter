@@ -2,6 +2,7 @@
 
 import json
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from chatter import crypto
@@ -14,18 +15,41 @@ _VERSION = 2
 class KeyCache:
     """Thread-safe cache so each (password, salt) pair is run through scrypt once."""
 
+    MAX_ENTRIES = 64
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._keys: dict[tuple[str, bytes], bytes] = {}
+        self._keys: OrderedDict[tuple[str, bytes], bytes] = OrderedDict()
+        self._inflight: dict[tuple[str, bytes], threading.Event] = {}
 
     def get(self, password: str, salt: bytes) -> bytes:
         k = (password, bytes(salt))
-        with self._lock:
-            key = self._keys.get(k)
-            if key is None:
-                key = crypto.derive_key(password, k[1])
-                self._keys[k] = key
-            return key
+        while True:
+            with self._lock:
+                key = self._keys.get(k)
+                if key is not None:
+                    self._keys.move_to_end(k)
+                    return key
+                event = self._inflight.get(k)
+                if event is None:
+                    event = self._inflight[k] = threading.Event()
+                    mine = True
+                else:
+                    mine = False
+            if not mine:
+                event.wait()
+                continue
+            try:
+                key = crypto.derive_key(password, k[1])  # slow; never under the lock
+                with self._lock:
+                    self._keys[k] = key
+                    while len(self._keys) > self.MAX_ENTRIES:
+                        self._keys.popitem(last=False)
+                return key
+            finally:
+                with self._lock:
+                    self._inflight.pop(k, None)
+                event.set()
 
 
 @dataclass(frozen=True)

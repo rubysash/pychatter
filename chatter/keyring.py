@@ -13,6 +13,10 @@ from typing import Literal
 from chatter import wire
 
 
+class UnreadablePasswordError(Exception):
+    """A saved password could not be read; never fall back to plain text."""
+
+
 @dataclass(frozen=True)
 class Decoded:
     status: Literal["success", "undecrypted", "unencrypted", "too_old"]
@@ -67,6 +71,8 @@ class KeyRing:
 
     def encode(self, conn_key: str, text: str) -> tuple[bytes, str | None]:
         entry = self._snapshot()[0].get(conn_key)
+        if entry is not None and entry.unreadable:
+            raise UnreadablePasswordError(conn_key)
         if entry is None or not entry.password:
             return text.encode("utf-8"), None
         msg_id = secrets.token_hex(16)

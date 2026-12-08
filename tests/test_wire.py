@@ -61,3 +61,41 @@ def test_key_cache_derives_once(monkeypatch):
     wire.seal_message("a", "pw", SALT, cache, "c" * 32, 1)
     wire.seal_message("b", "pw", SALT, cache, "d" * 32, 2)
     assert len(calls) == 1
+
+
+def test_cache_hit_not_blocked_by_in_progress_derive(monkeypatch):
+    import threading
+
+    real = crypto.derive_key
+    started = threading.Event()
+    release = threading.Event()
+    slow_salt = b"z" * 16
+
+    def blocking(password, salt, n=None):
+        if salt == slow_salt:
+            started.set()
+            release.wait(10)
+        return real(password, salt, n)
+
+    cache = wire.KeyCache()
+    cache.get("pw", SALT)
+    monkeypatch.setattr(crypto, "derive_key", blocking)
+    t = threading.Thread(target=cache.get, args=("pw", slow_salt))
+    t.start()
+    try:
+        assert started.wait(5)
+        done = []
+        h = threading.Thread(target=lambda: done.append(cache.get("pw", SALT)))
+        h.start()
+        h.join(2)
+        assert done, "cache hit blocked behind another derive"
+    finally:
+        release.set()
+        t.join()
+
+
+def test_cache_is_bounded():
+    cache = wire.KeyCache()
+    for i in range(wire.KeyCache.MAX_ENTRIES + 20):
+        cache.get("pw", i.to_bytes(16, "big"))
+    assert len(cache._keys) <= wire.KeyCache.MAX_ENTRIES

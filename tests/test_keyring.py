@@ -77,6 +77,18 @@ def test_old_password_opens_with_used_old():
     assert d.status == "success" and d.used_old and d.conn_key == "10.0.0.1:6000"
 
 
+def test_encode_unreadable_raises_and_unknown_is_plain():
+    import pytest
+
+    from chatter.keyring import UnreadablePasswordError
+
+    ring = KeyRing()
+    ring.update([conn("10.0.0.4", 1, "pw", unreadable=True)])
+    with pytest.raises(UnreadablePasswordError):
+        ring.encode("10.0.0.4:1", "hi")
+    assert ring.encode("8.8.8.8:1", "hi") == (b"hi", None)
+
+
 def test_update_from_another_thread_is_safe():
     ring = KeyRing()
     ring.update([conn("10.0.0.1", 1, "pw")])
