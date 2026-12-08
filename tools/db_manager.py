@@ -1,3 +1,4 @@
+"""Experimental, not used by the app; AES-CBC without authentication; see README Todo: encryption"""
 import base64
 import os
 import sqlite3

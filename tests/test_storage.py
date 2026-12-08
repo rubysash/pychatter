@@ -95,8 +95,9 @@ def test_migrates_v110_database(tmp_path):
         delivery_status TEXT DEFAULT 'success'
     )""")
     conn.execute("INSERT INTO connections (ip, port, color) VALUES ('10.0.0.1', 6443, 'red')")
-    conn.execute("INSERT INTO messages (timestamp, ip, port, message) VALUES ('t1', '10.0.0.1', 6443, 'sent')")
-    conn.execute("INSERT INTO messages (timestamp, ip, port, message) VALUES ('t2', '10.0.0.1', 51000, 'got')")
+    insert = "INSERT INTO messages (timestamp, ip, port, message) VALUES "
+    conn.execute(insert + "('t1', '10.0.0.1', 6443, 'sent')")
+    conn.execute(insert + "('t2', '10.0.0.1', 51000, 'got')")
     conn.commit()
     conn.close()
 

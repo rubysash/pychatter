@@ -2,7 +2,7 @@
 import socket
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
 
 ACCEPT_POLL_SECONDS = 0.5
 READ_TIMEOUT_SECONDS = 10.0
@@ -69,7 +69,7 @@ class ChatServer:
         while not stop_event.is_set():
             try:
                 conn, addr = sock.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError as e:
                 if stop_event.is_set():

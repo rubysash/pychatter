@@ -1,9 +1,10 @@
 """All SQLite access for the chat app."""
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Literal
 
 
 @dataclass(frozen=True)

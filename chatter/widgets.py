@@ -159,10 +159,7 @@ class MessageInput(ttk.Frame):
             return None
         if event.keysym == "Down" and cursor_line != last_line:
             return None
-        if event.keysym == "Up":
-            recalled = self._history.previous()
-        else:
-            recalled = self._history.next()
+        recalled = self._history.previous() if event.keysym == "Up" else self._history.next()
         self.clear()
         self._text.insert("1.0", recalled)
         return "break"

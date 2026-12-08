@@ -27,7 +27,8 @@ def test_send_success_queues_sent(monkeypatch):
     [(kind, msg)] = events.take()
     assert calls == [("10.0.0.1", 7000, "hello")]
     assert kind == "sent"
-    assert (msg.ip, msg.port, msg.text, msg.direction, msg.status) == ("10.0.0.1", 7000, "hello", "out", "success")
+    assert (msg.ip, msg.port, msg.text, msg.direction, msg.status) == (
+        "10.0.0.1", 7000, "hello", "out", "success")
 
 
 def test_send_failures_queue_send_failed(monkeypatch):

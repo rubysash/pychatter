@@ -6,6 +6,10 @@ import pygame
 import os
 import json
 from dataclasses import dataclass
+from pathlib import Path
+
+# sound_presets.json lives in the repo root, regardless of the cwd.
+PRESETS_PATH = Path(__file__).resolve().parent.parent / 'sound_presets.json'
 
 @dataclass
 class PhaseParams:
@@ -69,7 +73,7 @@ class SoundGeneratorApp:
 
     def load_presets(self):
         try:
-            with open('sound_presets.json', 'r') as f:
+            with open(PRESETS_PATH, 'r') as f:
                 return json.load(f)
         except (FileNotFoundError, json.JSONDecodeError):
             print("Warning: Could not load presets file")
