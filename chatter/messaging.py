@@ -1,6 +1,6 @@
 """Hand-off from network threads to the Tk thread.
 
-Server handler threads and send workers never touch Tk or the DB. They only
+Server handler threads and the send worker never touch Tk or the DB. They only
 put events on `MessageEvents.queue`, which the Tk thread drains:
     ("received", Message)   ("sent", Message)
     ("send_failed", Message, error)   ("server_error", text)
@@ -8,7 +8,6 @@ put events on `MessageEvents.queue`, which the Tk thread drains:
 import datetime
 import queue
 import threading
-import time
 
 from chatter.network import send_message
 from chatter.storage import Message
@@ -21,14 +20,17 @@ def now() -> str:
 class MessageEvents:
     def __init__(self) -> None:
         self.queue: queue.Queue = queue.Queue()
-        self._senders: list[threading.Thread] = []  # only touched by the Tk thread
+        self._outbox: queue.Queue = queue.Queue()  # (ip, port, text, timestamp); None = stop
+        self._worker: threading.Thread | None = None  # only touched by the Tk thread
 
     def send(self, ip: str, port: int, text: str) -> None:
-        """Send on a daemon worker thread; the outcome arrives as an event.
-        The timestamp is taken now, when the user pressed Send."""
-        worker = threading.Thread(target=self._send, args=(ip, port, text, now()), daemon=True)
-        self._senders = [t for t in self._senders if t.is_alive()] + [worker]
-        worker.start()
+        """Queue a send for the single worker thread, which sends in submission
+        order; the outcome arrives as an event. The timestamp is taken now,
+        when the user pressed Send."""
+        if self._worker is None or not self._worker.is_alive():
+            self._worker = threading.Thread(target=self._run, daemon=True)
+            self._worker.start()
+        self._outbox.put((ip, port, text, now()))
 
     def received(self, ip: str, port: int, text: str) -> None:
         """ChatServer on_message callback (server handler thread)."""
@@ -48,10 +50,19 @@ class MessageEvents:
                 return batch
 
     def join_senders(self, timeout: float) -> None:
-        """Wait up to `timeout` seconds in total for in-flight sends to finish."""
-        deadline = time.monotonic() + timeout
-        for worker in self._senders:
-            worker.join(max(0.0, deadline - time.monotonic()))
+        """Wait up to `timeout` seconds for queued and in-flight sends to
+        finish, then stop the worker (a later send() starts a new one)."""
+        worker = self._worker
+        if worker is None:
+            return
+        self._outbox.put(None)
+        worker.join(timeout)
+        if not worker.is_alive():
+            self._worker = None
+
+    def _run(self) -> None:
+        while (item := self._outbox.get()) is not None:
+            self._send(*item)
 
     def _send(self, ip: str, port: int, text: str, timestamp: str) -> None:
         try:

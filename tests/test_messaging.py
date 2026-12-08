@@ -70,3 +70,16 @@ def test_join_senders_gives_up_after_timeout(monkeypatch):
     events.join_senders(0.2)
     assert time.monotonic() - start < 1
     release.set()
+
+
+def test_sends_are_delivered_and_reported_in_submission_order(monkeypatch):
+    def slow_then_fast(ip, port, text):
+        if text == "first":
+            time.sleep(0.3)
+
+    monkeypatch.setattr(messaging, "send_message", slow_then_fast)
+    events = MessageEvents()
+    events.send("10.0.0.1", 7000, "first")
+    events.send("10.0.0.1", 7000, "second")
+    events.join_senders(3)
+    assert [(kind, msg.text) for kind, msg in events.take()] == [("sent", "first"), ("sent", "second")]
