@@ -48,6 +48,10 @@ class Message:
     payload: bytes | None = None
 
 
+class ResetScrubError(Exception):
+    """The reset deleted the encrypted data but could not scrub the file afterwards."""
+
+
 V1_NOTE_SETTING = "v1_backup"
 UNREADABLE_TEXT = "[unreadable]"
 
@@ -291,16 +295,17 @@ class ChatStore:
         return [self._to_message(r) for r in rows]
 
     def resolve_message(self, msg_id: int, text: str, port: int) -> None:
-        """Store the decrypted text of an undecrypted message that came from `port`."""
+        """Store the decrypted text of an undecrypted message that came from `port`
+        (any other row is left as it is)."""
         with self._connect() as conn:
-            row = conn.execute("SELECT timestamp, ip, direction FROM messages WHERE id = ?",
-                               (msg_id,)).fetchone()
+            row = conn.execute("SELECT timestamp, ip, direction FROM messages "
+                               "WHERE id = ? AND delivery_status = 'undecrypted'", (msg_id,)).fetchone()
             if row is None:
                 return
             ts, ip, direction = row
             conn.execute(
                 "UPDATE messages SET port = ?, message = ?, delivery_status = 'success', payload = NULL "
-                "WHERE id = ?",
+                "WHERE id = ? AND delivery_status = 'undecrypted'",
                 (port, self._enc(text, _msg_aad("message", ts, ip, port, direction)), msg_id))
 
     def delete_message(self, msg_id: int) -> None:
@@ -326,7 +331,11 @@ class ChatStore:
             return conn.execute("DELETE FROM seen_ids WHERE at < ?", (before,)).rowcount
 
     def reset_encrypted_data(self) -> None:
-        """Forgotten lock password: drop everything the data key protected."""
+        """Forgotten lock password: drop everything the data key protected.
+
+        If the deletes fail nothing changes and the error is raised. Once they are
+        committed the vault is closed (its key can't be unwrapped any more), and a
+        failure to scrub the file afterwards raises ResetScrubError."""
         with self._connect() as conn:
             conn.execute("PRAGMA secure_delete = ON")
             conn.execute("DELETE FROM messages")
@@ -334,13 +343,19 @@ class ChatStore:
             conn.execute("UPDATE connections SET nickname = NULL, password = NULL, "
                          "old_password = NULL, send_salt = NULL")
             conn.execute("DELETE FROM settings WHERE key = ?", (DB_KEY_SETTING,))
-        # Rewrite the file so the old ciphertext does not linger in free pages.
+        self.vault = None
+        try:
+            self._vacuum()
+        except Exception as e:  # e.g. a full disk: VACUUM needs room for a copy
+            raise ResetScrubError(str(e)) from e
+
+    def _vacuum(self) -> None:
+        """Rewrite the file so the old ciphertext does not linger in free pages."""
         vacuum = sqlite3.connect(self.db_path, isolation_level=None)
         try:
             vacuum.execute("VACUUM")
         finally:
             vacuum.close()
-        self.vault = None
 
     # Settings
     def get_setting(self, key: str, default: str | None = None) -> str | None:

@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 
 from chatter import config
-from chatter.storage import V1_NOTE_SETTING, Message, set_aside_v1
+from chatter.storage import V1_NOTE_SETTING, ChatStore, Message, ResetScrubError, set_aside_v1
 from chatter.vault import DB_KEY_SETTING
 
 
@@ -194,6 +194,13 @@ def test_delete_message_only_deletes_undecrypted_rows(store):
     assert [(m.id, m.text, m.status) for m in store.messages()] == [(good, "keep", "success")]
 
 
+def test_resolve_message_only_updates_undecrypted_rows(store):
+    good = store.save_message(Message("2026-12-07 10:00:01", "10.0.0.1", 5555, "keep", "in"))
+    store.resolve_message(good, "overwritten", 6000)
+    [m] = store.messages()
+    assert (m.id, m.text, m.port, m.status) == (good, "keep", 5555, "success")
+
+
 def test_seen_ids_and_prune(store):
     assert not store.is_seen("a")
     store.add_seen("a", "2026-01-01 00:00:00")
@@ -219,6 +226,46 @@ def test_reset_encrypted_data(store):
     assert (c.key, c.color, c.nickname, c.password, c.old_password, c.send_salt) == (
         "1.2.3.4:6443", "#FF7B72", "", "", "", b"")
     assert not c.password_unreadable
+
+
+def test_reset_vacuum_failure_still_closes_the_vault(store, monkeypatch):
+    store.save_message(msg("1.2.3.4", 1, "secret", "2026-01-01 00:00:01"))
+
+    def disk_full(self):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(ChatStore, "_vacuum", disk_full)
+    with pytest.raises(ResetScrubError, match="disk is full"):
+        store.reset_encrypted_data()
+    assert store.vault is None  # the data key's wrapped copy is gone: nothing saved under it
+    assert store.get_setting(DB_KEY_SETTING) is None
+    assert raw(store, "SELECT COUNT(*) FROM messages") == [(0,)]
+
+
+def test_reset_failing_before_commit_keeps_everything(store, monkeypatch):
+    store.save_message(msg("1.2.3.4", 1, "secret", "2026-01-01 00:00:01"))
+    vault = store.vault
+    real_connect = sqlite3.connect
+
+    class Failing:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, *args):
+            if sql.startswith("DELETE FROM settings"):
+                raise sqlite3.OperationalError("disk I/O error")
+            return self._conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: Failing(real_connect(*a, **k)))
+    with pytest.raises(sqlite3.OperationalError):
+        store.reset_encrypted_data()
+    monkeypatch.setattr(sqlite3, "connect", real_connect)
+    assert store.vault is vault
+    assert store.get_setting(DB_KEY_SETTING)
+    assert [m.text for m in store.messages()] == ["secret"]
 
 
 def make_v1_db(path, lock_hash=True, with_data=True):

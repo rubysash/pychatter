@@ -7,7 +7,7 @@ from tkinter import simpledialog, ttk
 
 from chatter import auth, crypto
 from chatter.config import APP_TITLE, HINT_FONT
-from chatter.storage import V1_NOTE_SETTING, ChatStore
+from chatter.storage import V1_NOTE_SETTING, ChatStore, ResetScrubError
 from chatter.vault import DB_KEY_SETTING, Vault
 
 ERROR_FG = "#e74c3c"
@@ -22,6 +22,7 @@ ENCRYPTION_HINT = ("Your chat history is encrypted with this password. "
                    "If you forget it, the history can't be recovered.")
 RESET_WARNING = ("Resetting permanently scrambles all chat history, nicknames and connection passwords. "
                  "They cannot be recovered.\n\nType RESET to continue.")
+SCRUB_FAILED = "History deleted, but old encrypted data may remain in the file's free space"
 
 
 def parse_idle_ms(raw: object) -> int:
@@ -131,15 +132,24 @@ class LockScreen:
         show the create view. The screen stays locked."""
         if not self._ask_reset():
             return False
-        self._store.reset_encrypted_data()
-        if self._on_reset:
-            # Let the app drop every decrypted view/state before the screen can unlock again.
-            self._on_reset()
-        self._clear_entries()
-        for label in (self._error, self._create_error):
-            label.configure(text="")
-        self._show_view(True)
-        self._create_entries[0].focus_set()
+        scrub_error = ""
+        try:
+            self._store.reset_encrypted_data()
+        except ResetScrubError as e:  # the data is gone; only the file scrub failed
+            scrub_error = f"{SCRUB_FAILED} ({e})"
+        except Exception as e:  # nothing was deleted: stay on the lock view
+            self._error.configure(text=f"Reset failed: {e}")
+            return False
+        try:
+            if self._on_reset:
+                # Let the app drop every decrypted view/state before the screen can unlock again.
+                self._on_reset()
+        finally:
+            self._clear_entries()
+            self._error.configure(text="")
+            self._create_error.configure(text=scrub_error)
+            self._show_view(True)
+            self._create_entries[0].focus_set()
         return True
 
     def _ask_reset_dialog(self) -> bool:
@@ -340,7 +350,8 @@ class LockScreen:
             e.pack(pady=4)
             self._create_entries.append(e)
         ttk.Button(v, text="Set Password", command=self._submit_create).pack(pady=6)
-        self._create_error = ttk.Label(v, text="", foreground=ERROR_FG, font=HINT_FONT)
+        self._create_error = ttk.Label(v, text="", foreground=ERROR_FG, font=HINT_FONT, wraplength=420,
+                                       justify="center")
         self._create_error.pack()
 
     def _show_view(self, creating: bool) -> None:

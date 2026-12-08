@@ -1,3 +1,4 @@
+import sqlite3
 import sys
 import time
 import tkinter as tk
@@ -8,7 +9,7 @@ from conftest import TEST_PW
 from chatter import crypto
 from chatter.auth import IDLE_KEY
 from chatter.lock_screen import RESET_WARNING, LockScreen, parse_idle_ms
-from chatter.storage import V1_NOTE_SETTING, Message
+from chatter.storage import V1_NOTE_SETTING, ChatStore, Message
 from chatter.vault import DB_KEY_SETTING, Vault
 
 PW = TEST_PW
@@ -587,5 +588,46 @@ def test_reset_clears_content_before_it_can_be_unlocked(tk_root, store):
         assert lock.create_password(NEW, NEW) is None
         assert content.winfo_manager() == "grid"  # content is shown again
         assert text.get("1.0", "end-1c") == ""
+    finally:
+        lock.stop()
+
+
+def test_reset_whose_scrub_fails_still_finishes(tk_root, store, monkeypatch):
+    def disk_full(self):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(ChatStore, "_vacuum", disk_full)
+    calls = []
+    lock, content, _ = _lock_with(tk_root, store, on_reset=lambda: calls.append(1), ask_reset=lambda: True)
+    try:
+        lock.start()
+        assert lock.reset() is True
+        tk_root.update()
+        assert calls == [1]  # the app dropped its decrypted state and stopped the server
+        assert store.vault is None
+        assert lock._create_view.winfo_manager() == "grid" and lock._lock_view.winfo_manager() == ""
+        error = str(lock._create_error.cget("text"))
+        assert "disk is full" in error
+        assert lock.create_password(NEW, NEW) is None
+        assert content.winfo_manager() == "grid"
+    finally:
+        lock.stop()
+
+
+def test_reset_failing_before_anything_is_deleted_stays_locked(tk_root, store, monkeypatch):
+    def fail():
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "reset_encrypted_data", fail)
+    calls = []
+    lock, _, _ = _lock_with(tk_root, store, on_reset=lambda: calls.append(1), ask_reset=lambda: True)
+    try:
+        lock.start()
+        assert lock.reset() is False
+        tk_root.update()
+        assert calls == []
+        assert lock._lock_view.winfo_manager() == "grid"
+        assert "disk I/O error" in str(lock._error.cget("text"))
+        assert lock.try_unlock(PW)  # nothing was lost
     finally:
         lock.stop()
