@@ -3,11 +3,14 @@ import sqlite3
 from collections.abc import Callable
 from tkinter import messagebox
 
+from chatter.address import ADDRESS_ERROR, format_key, normalize_address, parse_key
 from chatter.colors import is_readable, is_valid_hex, next_unused_color
 from chatter.config import CONNECTION_COLORS
 from chatter.connection_list import ConnectionList
 from chatter.keyring import KeyRing
 from chatter.storage import ChatStore, Connection
+
+PORT_ERROR = "Port must be a number from 1 to 65535."
 
 
 class Connections:
@@ -36,22 +39,28 @@ class Connections:
     def attach(self, connection_list: ConnectionList) -> None:
         self._list = connection_list
 
-    def add(self, ip: str, port_text: str, nickname: str, color: str) -> bool:
+    def add(self, address: str, port_text: str, nickname: str, color: str) -> bool:
         """Add a connection (or update the color, and the nickname if one is given,
-        of an existing one). True when it was saved; errors are shown here."""
-        ip, port_text, nickname = ip.strip(), port_text.strip(), nickname.strip()
-        if not (ip and port_text):
-            messagebox.showerror("Error", "Enter both an IP and a port.")
+        of an existing one). `address` is an IPv4 or IPv6 address or a hostname; it is
+        saved normalized and never looked up here. True when it was saved; errors are
+        shown here."""
+        address, port_text, nickname = address.strip(), port_text.strip(), nickname.strip()
+        if not (address and port_text):
+            messagebox.showerror("Error", "Enter both an address and a port.")
             return False
         try:
-            port = int(port_text)
+            address = normalize_address(address)
         except ValueError:
-            messagebox.showerror("Error", "Port must be a number")
+            messagebox.showerror("Error", ADDRESS_ERROR)
             return False
-        if not self.save(ip, port, color, nickname or None):
+        port = int(port_text) if port_text.isascii() and port_text.isdigit() else 0
+        if not 1 <= port <= 65535:
+            messagebox.showerror("Error", PORT_ERROR)
+            return False
+        if not self.save(address, port, color, nickname or None):
             return False
         self.reload()
-        key = f"{ip}:{port}"
+        key = format_key(address, port)
         self._on_added(key)  # ready to send to the new connection
         if not self._is_locked():
             messagebox.showinfo("Success", f"Connection {self.name_for(key)} added successfully.")
@@ -59,14 +68,14 @@ class Connections:
 
     def delete(self, key: str) -> None:
         """Delete a connection, after confirming. Its messages are kept."""
-        ip, port = key.split(":")
+        address, port = parse_key(key)
         if not messagebox.askyesno(
             "Delete Connection",
             f"Delete {self.name_for(key)} ({key}) from your connections?\n\n"
             "Its message history is kept; use Delete Logs to remove that too.",
         ) or self._is_locked():  # the idle lock fired while the dialog was open
             return
-        self.store.delete_connection(ip, int(port))
+        self.store.delete_connection(address, port)
         self.reload()
         self._on_deleted(key)
 
@@ -79,9 +88,9 @@ class Connections:
         nickname = ask(f"Nickname for {key} (leave empty for none):", current)
         if nickname is None or self._is_locked():
             return
-        ip, port = key.split(":")
+        address, port = parse_key(key)
         try:
-            self.store.set_nickname(ip, int(port), nickname.strip())
+            self.store.set_nickname(address, port, nickname.strip())
         except sqlite3.Error as e:
             messagebox.showerror("Database Error", f"Failed to save nickname: {e}")
             return
@@ -90,9 +99,9 @@ class Connections:
 
     def set_password(self, key: str, password: str) -> bool:
         """Save the connection password ("" removes it). False on DB error."""
-        ip, port = key.split(":")
+        address, port = parse_key(key)
         try:
-            self.store.set_password(ip, int(port), password)
+            self.store.set_password(address, port, password)
         except sqlite3.Error as e:
             messagebox.showerror("Database Error", f"Failed to save password: {e}")
             return False
@@ -105,19 +114,19 @@ class Connections:
 
     def recolor(self, key: str, color: str) -> None:
         """Recolor a connection in the list, heading, recipient and chat at once."""
-        ip, port = key.split(":")
-        if not self.save(ip, int(port), color):
+        address, port = parse_key(key)
+        if not self.save(address, port, color):
             return
         self.reload()
         self._on_changed()
 
-    def save(self, ip: str, port: int, color: str | None, nickname: str | None = None) -> bool:
+    def save(self, address: str, port: int, color: str | None, nickname: str | None = None) -> bool:
         """Save a connection; an invalid color becomes a palette color. A nickname
         of None keeps the saved one. False on DB error."""
         if not is_valid_hex(color):
             color = CONNECTION_COLORS.get(color) or self.next_free_color()
         try:
-            self.store.save_connection(ip, port, color, nickname)
+            self.store.save_connection(address, port, color, nickname)
         except sqlite3.Error as e:
             messagebox.showerror("Database Error", f"Failed to save connection: {e}")
             return False

@@ -16,7 +16,7 @@ def make(root, results):
 
 
 def fill(dialog):
-    dialog.ip_entry.insert(0, "10.0.0.5")
+    dialog.address_entry.insert(0, "10.0.0.5")
     dialog.port_entry.insert(0, "7000")
     dialog.nickname_entry.insert(0, "Bob")
 
@@ -35,7 +35,7 @@ def test_failed_add_keeps_dialog_and_fields(tk_root):
     dialog.add_button.invoke()
     assert len(calls) == 1
     assert dialog.winfo_exists()
-    assert (dialog.ip_entry.get(), dialog.port_entry.get(), dialog.nickname_entry.get(),
+    assert (dialog.address_entry.get(), dialog.port_entry.get(), dialog.nickname_entry.get(),
             dialog.color.get()) == ("10.0.0.5", "7000", "Bob", CORAL)
     dialog.destroy()
 
@@ -43,7 +43,7 @@ def test_failed_add_keeps_dialog_and_fields(tk_root):
 def test_enter_binding_adds_and_breaks(tk_root):
     dialog, calls = make(tk_root, [False])
     fill(dialog)
-    for entry in (dialog.ip_entry, dialog.port_entry, dialog.nickname_entry):
+    for entry in (dialog.address_entry, dialog.port_entry, dialog.nickname_entry):
         assert entry.bind("<Return>")
     assert dialog._on_enter() == "break"
     assert len(calls) == 1
@@ -70,7 +70,7 @@ def test_rows_and_labels(tk_root):
     body = dialog.winfo_children()[0]
     labels = sorted((w for w in body.winfo_children() if w.winfo_class() == "TLabel"),
                     key=lambda w: int(w.grid_info()["row"]))
-    assert [w.cget("text") for w in labels] == ["IP:", "Port:", "Nickname:", "Color:"]
+    assert [w.cget("text") for w in labels] == ["Address:", "Port:", "Nickname:", "Color:"]
     assert dialog.add_button.cget("text") == "Add"
     assert dialog.color.get() == CORAL
     assert dialog.title() == "Add Connection"

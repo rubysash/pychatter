@@ -10,6 +10,7 @@ from tkinter import messagebox, simpledialog, ttk
 import ttkbootstrap as tb
 
 from chatter.add_connection_dialog import AddConnectionDialog
+from chatter.address import format_key, parse_key
 from chatter.config import APP_TITLE, DEFAULT_PORT
 from chatter.connect_help import ConnectHelpDialog, local_ips
 from chatter.connection_list import ConnectionList
@@ -25,6 +26,7 @@ from chatter.menus import SettingsMenu, command_menu, install_menubar
 from chatter.messaging import MessageEvents
 from chatter.network import ChatServer
 from chatter.password_dialog import PasswordDialog
+from chatter.resolver import Resolver
 from chatter.server_control import ServerControl
 from chatter.server_dialog import ServerDialog, ServerStatusLabel
 from chatter.sound import Sounds
@@ -61,15 +63,17 @@ ROOT_BINDINGS = ("<Return>", "<KP_Enter>", "<FocusIn>", *LOCK_KEYS)
 class ChatApp:
     """The main window.
 
-    Threading: the server and send threads only put events on `self.events`
+    Threading: the server, send and lookup threads only put events on `self.events`
     (see chatter.messaging). `_drain_events` runs every 100 ms on the Tk
-    thread and does all the DB writes and widget updates for them."""
+    thread and does all the DB writes and widget updates for them. The Tk
+    thread never waits on DNS: it only reads the resolver's cached answers."""
 
-    def __init__(self, root: tb.Window, store: ChatStore, sounds: Sounds):
+    def __init__(self, root: tb.Window, store: ChatStore, sounds: Sounds, resolver: Resolver | None = None):
         self.root = root
         self.store = store
         self.sounds = sounds
-        self.keyring = KeyRing()  # connection passwords for the network threads
+        self.resolver = resolver or Resolver()  # hostname contacts' IPs, looked up only when needed
+        self.keyring = KeyRing(self.resolver)  # connection passwords for the network threads
         self.events = MessageEvents(self.keyring)
         self.server = ChatServer(self.events.received, self.events.server_error)
         self.flasher = TitleFlasher(root, APP_TITLE)
@@ -78,7 +82,7 @@ class ChatApp:
         # Started at the first unlock (see _on_unlock); notices go to the log.
         self.server_control = ServerControl(self.server, self.prefs,
                                             lambda text: self.log_view.append_notice(text))
-        self.target: str | None = None  # "ip:port" that Send goes to
+        self.target: str | None = None  # the connection key that Send goes to
         self._loaded = False  # connections and messages are read after the first unlock
         self._flash_on = False
         self._flash_job: str | None = None
@@ -195,7 +199,7 @@ class ChatApp:
         pane.grid_columnconfigure(0, weight=1)
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=1)
-        self.log_view = LogView(body, self._on_log_ip_click, on_need_more=self.refresh)
+        self.log_view = LogView(body, self._on_log_peer_click, on_need_more=self.refresh)
         self.log_view.grid(row=0, column=0, sticky="nsew")
         self.message_input = MessageInput(body, self.send)
         self.message_input.grid(row=1, column=0, columnspan=2, pady=(8, 0), sticky="ew")
@@ -331,7 +335,7 @@ class ChatApp:
         if self.lock.is_locked or not self.connections.set_password(key, password):
             return
         if password:
-            self.retry_undecrypted(key.split(":")[0])
+            self.retry_undecrypted(key)
 
     def _listen_port(self) -> int:
         return self.server_control.port or self.prefs.server_port or DEFAULT_PORT
@@ -347,12 +351,12 @@ class ChatApp:
         if self.keyring.has_unreadable(self.target):
             messagebox.showerror("Error", self._unreadable_text(self.target))
             return False
-        ip, port = self.target.split(":")
-        self.events.send(ip, int(port), text)
+        address, port = parse_key(self.target)
+        self.events.send(address, port, text)
         return True
 
     def set_target(self, key: str | None) -> None:
-        """Make `key` ("ip:port", or None for nobody) the recipient."""
+        """Make `key` (a connection key, or None for nobody) the recipient."""
         self.target = key
         self._update_recipient()
 
@@ -368,11 +372,11 @@ class ChatApp:
         return (f"Can't read the saved password for {self.connections.name_for(key)}: "
                 "right-click the user and set it again")
 
-    def _sender_name(self, ip: str, conn_key: str | None) -> str:
-        """For notices: the connection's nickname, else "ip:port"; the bare IP
-        when no connection has that IP."""
-        key = conn_key or self.store.key_for_peer(ip)
-        return self.connections.name_for(key) if key else ip
+    def _sender_name(self, peer: str, conn_key: str | None) -> str:
+        """For notices: the connection's nickname, else its key; the bare address
+        when no connection has that address."""
+        key = conn_key or self.store.key_for_peer(peer)
+        return self.connections.name_for(key) if key else peer
 
     def _drain_events(self) -> None:
         try:
@@ -384,10 +388,13 @@ class ChatApp:
             self._drain_job = self.root.after(DRAIN_MS, self._drain_events)
 
     def _apply_events(self, batch: list[tuple]) -> None:
-        notices, failures, saved, reload = [], [], False, False
+        notices, failures, retries, saved, reload = [], [], [], False, False
         for kind, payload, *rest in batch:
             if kind == "server_error":
                 notices.append(payload)
+                continue
+            if kind == "resolved":  # a hostname was looked up for a retry
+                retries.append(payload)
                 continue
             if kind == "received":
                 drop, forget_old = self._check_received(payload, rest[0])
@@ -412,18 +419,21 @@ class ChatApp:
             self.connections.reload()
         if saved and not self.freeze.get():
             self.refresh()
+        for key in retries:
+            self._retry_undecrypted(key)
         for text in notices:
             self.log_view.append_notice(text)
         for message, error in failures:
             if isinstance(error, UnreadablePasswordError):
-                messagebox.showerror("Error", self._unreadable_text(f"{message.ip}:{message.port}"))
+                messagebox.showerror("Error", self._unreadable_text(
+                    format_key(message.peer or message.ip, message.port)))
             else:
                 messagebox.showerror("Error", f"Failed to send message: {error}")
 
     def _check_received(self, message: Message, decoded: Decoded) -> tuple[str | None, bool]:
         """(notice, forget_old): a notice means drop the message (too old or a repeat);
         forget_old means the sender's previous password was just forgotten."""
-        sender = (message.ip, decoded.conn_key)
+        sender = (decoded.peer, decoded.conn_key)
         if decoded.status == "too_old":
             return f"Ignored an old (replayed?) message from {self._sender_name(*sender)}", False
         if decoded.msg_id:
@@ -460,34 +470,45 @@ class ChatApp:
         try:
             self.store.save_message(message)
         except (sqlite3.Error, RuntimeError) as e:  # RuntimeError: the vault is closed
-            return f"Could not save message for {message.ip}:{message.port}: {e}"
+            return f"Could not save message for {format_key(message.peer or message.ip, message.port)}: {e}"
         return None
 
-    def retry_undecrypted(self, ip: str) -> None:
-        """Try the current passwords on every undecrypted message from `ip`;
-        the ones that open become normal messages. One whose id was already seen
-        (a replay, here or earlier) is deleted instead, with a notice."""
+    def retry_undecrypted(self, key: str) -> None:
+        """Try the current passwords on every undecrypted message filed under the
+        connection's address or, for a hostname, one of the IPs it resolves to; the
+        ones that open become normal messages filed under the contact. One whose id
+        was already seen (a replay, here or earlier) is deleted instead, with a notice.
+
+        A hostname whose cached IPs are stale is looked up on a background thread
+        first; the retry then runs from _apply_events, so the Tk thread never waits."""
+        if not self.events.refresh_addresses(key):
+            self._retry_undecrypted(key)
+
+    def _retry_undecrypted(self, key: str) -> None:
         changed, notices = False, []
-        for message in self.store.undecrypted_messages([ip]):
+        for message in self.store.undecrypted_messages(self.keyring.addresses_for(key)):
             if message.payload is None:  # the saved frame itself can't be read
                 continue
-            decoded = self.keyring.decode(ip, message.payload, _epoch(message.timestamp))
+            # Matched by the address the row is filed under, from cached answers only.
+            decoded = self.keyring.decode(message.peer, message.payload, _epoch(message.timestamp),
+                                          refresh=False)
             if decoded.status != "success" or not decoded.conn_key:
                 continue
-            port = int(decoded.conn_key.rpartition(":")[2])
+            port = parse_key(decoded.conn_key)[1]
             try:
                 if decoded.msg_id and self._is_seen(decoded.msg_id):
                     self.store.delete_message(message.id)
-                    notice = f"Ignored a repeated message from {self._sender_name(ip, decoded.conn_key)}"
+                    name = self._sender_name(decoded.peer, decoded.conn_key)
+                    notice = f"Ignored a repeated message from {name}"
                     if notice not in notices:  # once per name per retry
                         notices.append(notice)
                 else:
-                    self.store.resolve_message(message.id, decoded.text, port, message.ip)
+                    self.store.resolve_message(message.id, decoded.text, port, decoded.peer)
                     if decoded.msg_id:  # seen now, so a copy later in this pass is a repeat
                         now = datetime.datetime.now().strftime(TIME_FORMAT)
                         self._remember_id(decoded.msg_id, _seen_at(now, decoded.ts))
             except sqlite3.Error as e:
-                notices.append(f"Could not save message for {ip}:{port}: {e}")
+                notices.append(f"Could not save message for {decoded.conn_key}: {e}")
                 continue
             changed = True
         if changed:
@@ -590,7 +611,7 @@ class ChatApp:
 
     # Log
     def select_log_filter(self, key: str | None) -> None:
-        """Show the logs for `key` ("ip:port"), or all messages for None,
+        """Show the logs for `key` (a connection key), or all messages for None,
         and make the connection the recipient (None keeps the recipient)."""
         self.connection_list.select(key)
         key = self.connection_list.selected()
@@ -606,8 +627,8 @@ class ChatApp:
         if self.store.vault is None:
             return
         key = self.connection_list.selected()
-        ip = key.split(":")[0] if key else None
-        self.log_view.show(self.store.messages(peer=ip, limit=self.log_view.limit),
+        peer = parse_key(key)[0] if key else None  # every port for the address
+        self.log_view.show(self.store.messages(peer=peer, limit=self.log_view.limit),
                            self.store.connection_colors(), self.store.connection_names())
 
     def delete_logs(self) -> None:
@@ -615,14 +636,14 @@ class ChatApp:
         if key is None:
             messagebox.showerror("Error", "Select a connection in the list to delete its logs.")
             return
-        ip = key.split(":")[0]
+        address = parse_key(key)[0]
         name = self.connections.name_for(key)
-        label = ip if name == key else f"{name} ({ip})"
+        label = address if name == key else f"{name} ({address})"
         question = f"Are you sure you want to delete all logs for {label}?"
         if (not messagebox.askyesno("Confirm Delete", question)
                 or self.lock.is_locked):  # the idle lock fired while the dialog was open
             return
-        self.store.delete_messages_for_peer(ip)  # every port for this IP
+        self.store.delete_messages_for_peer(address)  # every port for this address
         self.log_view.clear()
         self.log_heading.config(text="Logs for: None")
         messagebox.showinfo("Logs Deleted", f"All logs for {label} have been deleted.")
@@ -637,9 +658,10 @@ class ChatApp:
         self.log_heading.config(text=f"Logs for: {self.connections.name_for(key)}",
                                 foreground=current_palette().ink(color))
 
-    def _on_log_ip_click(self, ip: str) -> None:
-        """Clicking a log line makes that IP's connection the recipient and focuses the message box."""
-        key = self.store.key_for_peer(ip) if ip else None
+    def _on_log_peer_click(self, peer: str) -> None:
+        """Clicking a log line makes the first connection with that line's address the
+        recipient and focuses the message box."""
+        key = self.store.key_for_peer(peer) if peer else None
         if key:
             self.set_target(key)
         self.message_input.focus()
@@ -653,7 +675,8 @@ class ChatApp:
         self.server.stop()
         self.events.join_senders(SEND_JOIN_SECONDS)
         for kind, payload, *rest in self.events.take():  # saves only: the window may be gone
-            if kind == "server_error" or kind == "received" and self._check_received(payload, rest[0])[0]:
+            if kind in ("server_error", "resolved") or (
+                    kind == "received" and self._check_received(payload, rest[0])[0]):
                 continue  # repeats and old messages are dropped here too
             if kind == "sent" and rest[0]:
                 self._remember_id(rest[0], payload.timestamp)

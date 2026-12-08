@@ -9,17 +9,21 @@ from tkinter import ttk
 
 import pytest
 from conftest import TEST_PW
+from test_network import needs_ipv6
 
 from chatter import app as app_module
 from chatter import messaging, wire
 from chatter.add_connection_dialog import AddConnectionDialog
+from chatter.address import ADDRESS_ERROR, format_key
 from chatter.app import ChatApp
 from chatter.colors import contrast_ratio, is_readable, readable_on
 from chatter.config import APP_TITLE, UI_COLORS
 from chatter.connection_list import TREE_STYLE
+from chatter.connections import PORT_ERROR
 from chatter.encryption_badge import ALL_TEXT, SOME_TEXT
 from chatter.keyring import UnreadablePasswordError
 from chatter.network import send_message
+from chatter.resolver import Resolver
 from chatter.server_dialog import ServerDialog
 from chatter.storage import Message
 from chatter.theme import DEFAULT_LIST_PANE_WIDTH, MIN_LIST_PANE_WIDTH, current_palette, frame_bg
@@ -52,9 +56,35 @@ def _close(app, root):
     root.title("tk")
 
 
+class HostTable:
+    """A fake DNS lookup (tests never use the real network): answers from `answers`,
+    raises OSError for other names, and records the thread each lookup ran on."""
+
+    def __init__(self):
+        self.answers: dict[str, set[str]] = {}
+        self.threads: list[threading.Thread] = []
+        self.gate: threading.Event | None = None  # set: lookups wait for it
+
+    def __call__(self, host):
+        self.threads.append(threading.current_thread())
+        if self.gate is not None:
+            self.gate.wait(5)
+        if host not in self.answers:
+            raise OSError(f"unknown host {host}")
+        return frozenset(self.answers[host])
+
+    def ran_on_tk_thread(self):
+        return any(t is threading.main_thread() for t in self.threads)
+
+
 @pytest.fixture
-def app(tk_root, store, dialogs):
-    a = ChatApp(tk_root, store, StubSounds())
+def hosts():
+    return HostTable()
+
+
+@pytest.fixture
+def app(tk_root, store, dialogs, hosts):
+    a = ChatApp(tk_root, store, StubSounds(), resolver=Resolver(lookup=hosts))
     yield a
     _close(a, tk_root)
 
@@ -246,18 +276,18 @@ def test_click_selected_again_shows_all(app, tk_root):
 
 
 @pytest.mark.focus
-def test_enter_in_ip_field_adds_connection_not_send(app, tk_root, monkeypatch):
+def test_enter_in_address_field_adds_connection_not_send(app, tk_root, monkeypatch):
     sent = []
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: sent.append(a))
     app.add_connection("10.0.0.10", "7000", "", CORAL)  # now the recipient
     app.message_input._text.insert("1.0", "draft")
     show(tk_root)
     form = app.open_add_connection()
-    form.ip_entry.insert(0, "10.0.0.11")
+    form.address_entry.insert(0, "10.0.0.11")
     form.port_entry.insert(0, "7001")
-    form.ip_entry.focus_force()
+    form.address_entry.focus_force()
     tk_root.update()
-    form.ip_entry.event_generate("<Return>")
+    form.address_entry.event_generate("<Return>")
     settle(tk_root, 0.2)
     assert "10.0.0.11:7001" in [c.key for c in app.store.connections()]
     assert app.message_input.text == "draft"
@@ -471,7 +501,7 @@ def test_clicking_log_line_makes_sender_the_recipient(app):
     app.add_connection("10.0.0.23", "7000", "Ann", CORAL)
     app.add_connection("10.0.0.24", "7000", "Cy", SKY)
     assert app.target == "10.0.0.24:7000"
-    app._on_log_ip_click("10.0.0.23")
+    app._on_log_peer_click("10.0.0.23")
     assert app.target == "10.0.0.23:7000"
     assert app.message_input.recipient_label.cget("text") == "To: Ann"
 
@@ -828,12 +858,12 @@ def test_add_connection_dialog_adds_and_selects(app, dialogs):
     dialog.withdraw()
     first_color = dialog.color.get()
     assert first_color == app.connections.next_free_color()
-    dialog.ip_entry.insert(0, "10.0.0.30")
+    dialog.address_entry.insert(0, "10.0.0.30")
     dialog.port_entry.insert(0, "70x")
     dialog.add_button.invoke()
     assert dialog.winfo_exists()  # stays open with the fields kept
-    assert errors(dialogs) == [("showerror", "Error", "Port must be a number")]
-    assert dialog.ip_entry.get() == "10.0.0.30"
+    assert errors(dialogs) == [("showerror", "Error", PORT_ERROR)]
+    assert dialog.address_entry.get() == "10.0.0.30"
     dialog.port_entry.delete(0, "end")
     dialog.port_entry.insert(0, "7000")
     dialog.add_button.invoke()
@@ -1114,3 +1144,182 @@ def test_unsaved_width_fits_the_list_font(tk_root, store, dialogs):
         assert pane_width_near(again, 300)
     finally:
         _close(again, tk_root)
+
+
+# Hostname and IPv6 contacts (v2.4.0)
+CARL = "carl.test"
+
+
+def add_carl(app, hosts, port=7000, password=SHARED_PW):
+    """Contact "Carl" by hostname; the fake DNS points the name at loopback."""
+    hosts.answers[CARL] = {"127.0.0.1"}
+    key = format_key(CARL, port)
+    app.add_connection(CARL, str(port), "Carl", CORAL)
+    if password:
+        set_password_via_dialog(app, key, password)
+    return key
+
+
+def point_at(app, needle):
+    """Widget coordinates just inside the first `needle` in the (shown) log."""
+    index = app.log_view.text.search(needle, "1.0")
+    assert index
+    x, y, _w, h = app.log_view.text.bbox(f"{index}+1c")
+    return x + 1, y + h // 2
+
+
+def test_add_hostname_and_ipv6_contacts(app, dialogs):
+    for address, port in (("Carl.Example.NET.", "7000"), ("2001:DB8::5", "6443")):
+        dialog = app.open_add_connection()
+        dialog.withdraw()
+        dialog.address_entry.insert(0, address)
+        dialog.port_entry.insert(0, port)
+        dialog.add_button.invoke()
+        assert not dialog.winfo_exists()
+    keys = ["carl.example.net:7000", "[2001:db8::5]:6443"]
+    assert [c.key for c in app.store.connections()] == keys
+    tree = app.connection_list.tree
+    assert [tree.item(k, "text") for k in keys] == keys  # no nickname: listed by key
+    assert app.target == "[2001:db8::5]:6443"
+    assert ("showinfo", "Success", "Connection [2001:db8::5]:6443 added successfully.") in dialogs
+    dialog = app.open_add_connection()
+    dialog.withdraw()
+    dialog.address_entry.insert(0, "bad_host_")
+    dialog.port_entry.insert(0, "7000")
+    dialog.add_button.invoke()
+    assert dialog.winfo_exists()  # stays open with the fields kept
+    assert errors(dialogs) == [("showerror", "Error", ADDRESS_ERROR)]
+    assert dialog.address_entry.get() == "bad_host_"
+    # The IPv6 contact works like any other.
+    app.select_log_filter(keys[1])
+    assert heading(app) == "Logs for: [2001:db8::5]:6443"
+    app.delete_connection(keys[1])
+    assert [c.key for c in app.store.connections()] == keys[:1]
+
+
+def test_port_must_be_in_range(app, dialogs):
+    for port in ("0", "65536", "70x"):
+        assert app.add_connection("10.0.4.9", port, "", CORAL) is False
+    assert errors(dialogs) == [("showerror", "Error", PORT_ERROR)] * 3
+    assert app.store.connections() == []
+
+
+def test_hostname_contact_message_filed_under_contact(app, tk_root, hosts, dialogs):
+    start_server_on_free_port(app)
+    key = add_carl(app, hosts)
+    app.add_connection("10.0.4.1", "7000", "Dee", SKY)
+    app.store.save_message(Message("2026-12-08 00:00:01", "10.0.4.1", 7000, "from dee", "in"))
+    send_message("127.0.0.1", app.server_control.port, seal("hi from carl", SHARED_PW))
+    assert pump(tk_root, lambda: "Carl: hi from carl" in log_text(app), timeout=5)
+    [msg] = app.store.messages(peer=CARL)
+    assert (msg.ip, msg.port, msg.peer, msg.status) == ("127.0.0.1", 7000, CARL, "success")
+    assert hosts.threads and not hosts.ran_on_tk_thread()
+    show(tk_root)
+    x, y = point_at(app, "Carl: hi")
+    app.log_view.text.event_generate("<Motion>", x=x, y=y)
+    assert app.log_view.tooltip.text == f"{msg.timestamp}  ·  127.0.0.1"  # where it came from
+    app.log_view.tooltip.hide()
+    app.select_log_filter(key)
+    assert heading(app) == "Logs for: Carl"
+    assert "Carl: hi from carl" in log_text(app) and "from dee" not in log_text(app)
+    app.delete_logs()
+    assert app.store.messages(peer=CARL) == []
+    assert [m.text for m in app.store.messages()] == ["from dee"]
+    assert ("showinfo", "Logs Deleted", "All logs for Carl (carl.test) have been deleted.") in dialogs
+
+
+@needs_ipv6
+def test_ipv6_contact_end_to_end(app, tk_root):
+    start_server_on_free_port(app)
+    assert app.server.ipv6
+    port = app.server_control.port
+    app.add_connection("::1", str(port), "", CORAL)
+    assert app.target == format_key("::1", port)
+    assert app.send("hello over v6") is True
+    assert pump(tk_root, lambda: len(app.store.messages(peer="::1")) == 2, timeout=5)
+    rows = sorted((m.direction, m.ip, m.peer, m.text) for m in app.store.messages(peer="::1"))
+    assert rows == [("in", "::1", "::1", "hello over v6"), ("out", "::1", "::1", "hello over v6")]
+
+
+def test_ipv6_contact_without_the_network(app, tk_root, monkeypatch):
+    """The IPv6 wiring where the end-to-end test above can't run (no IPv6 loopback)."""
+    sent = []
+    monkeypatch.setattr(messaging, "send_message", lambda *a: sent.append(a) or "2001:db8::5")
+    app.add_connection("2001:db8::5", "6443", "Vee", CORAL)
+    set_password_via_dialog(app, "[2001:db8::5]:6443", SHARED_PW)
+    assert app.send("to vee") is True
+    app.events.received("2001:db8::5", 51000, seal("from vee", SHARED_PW))
+    assert pump(tk_root, lambda: "Vee: from vee" in log_text(app) and "→ Vee: to vee" in log_text(app))
+    assert sent[0][:2] == ("2001:db8::5", 6443) and sent[0][2].startswith(b"PCE2")
+    rows = sorted((m.direction, m.port, m.text) for m in app.store.messages(peer="2001:db8::5"))
+    assert rows == [("in", 6443, "from vee"), ("out", 6443, "to vee")]
+
+
+def test_retry_uses_resolved_ips(app, tk_root, hosts):
+    """Messages that arrived before the contact was added open once its password is set.
+    The name is looked up off the Tk thread first; the retry runs when the answer arrives."""
+    app.events.received("127.0.0.1", 51000, seal("sent before you added me", SHARED_PW))
+    assert pump(tk_root, lambda: app.store.undecrypted_messages(["127.0.0.1"]))
+    key = add_carl(app, hosts, password=None)
+    hosts.gate = threading.Event()  # hold the lookup until released
+    start = time.monotonic()
+    set_password_via_dialog(app, key, SHARED_PW)
+    assert time.monotonic() - start < 1  # the Tk thread did not wait for DNS
+    assert app.store.undecrypted_messages(["127.0.0.1"])  # not yet: the name is being looked up
+    hosts.gate.set()
+    assert pump(tk_root, lambda: "Carl: sent before you added me" in log_text(app))
+    [msg] = app.store.messages()
+    assert (msg.status, msg.peer, msg.port, msg.ip) == ("success", CARL, 7000, "127.0.0.1")
+    assert len(hosts.threads) == 1 and not hosts.ran_on_tk_thread()
+    # The answer is fresh now: a later retry runs at once, with no lookup. This row is
+    # filed under the hostname already (the sender IP matched Carl through the cache).
+    app.events.received("127.0.0.1", 51001, seal("second", OTHER_PW))
+    assert pump(tk_root, lambda: app.store.undecrypted_messages([CARL]))
+    set_password_via_dialog(app, key, OTHER_PW)
+    assert "Carl: second" in log_text(app)
+    assert len(hosts.threads) == 1
+
+
+def test_retry_runs_after_a_failed_lookup(app, tk_root, hosts):
+    """A name that doesn't resolve: the retry still runs with what is known (here a
+    row already filed under the hostname)."""
+    key = add_carl(app, hosts, password=None)
+    del hosts.answers[CARL]
+    app.store.save_message(Message("2026-12-08 00:00:01", "127.0.0.1", 51000, "", "in", "undecrypted",
+                                   payload=seal("filed under carl", SHARED_PW), peer=CARL))
+    set_password_via_dialog(app, key, SHARED_PW)
+    assert pump(tk_root, lambda: "Carl: filed under carl" in log_text(app))
+    assert hosts.threads and not hosts.ran_on_tk_thread()
+
+
+def test_click_selects_hostname_contact(app, tk_root, hosts):
+    key = add_carl(app, hosts, password=None)
+    app.add_connection("10.0.4.2", "7000", "Dee", SKY)
+    assert app.target == "10.0.4.2:7000"
+    app.store.save_message(Message("2026-12-08 00:00:01", "127.0.0.1", 7000, "hi", "in", peer=CARL))
+    app.refresh()
+    show(tk_root)
+    x, y = point_at(app, "Carl: hi")
+    app.log_view.text.event_generate("<Button-1>", x=x, y=y)
+    assert app.target == key
+    assert app.message_input.recipient_label.cget("text") == "To: Carl"
+
+
+def test_send_to_hostname_uses_target_peer(app, tk_root, hosts, monkeypatch):
+    sent = []
+
+    def fake_send(host, port, data):
+        sent.append((host, port, data))
+        return "203.0.113.7"  # the IP the connect used
+
+    monkeypatch.setattr(messaging, "send_message", fake_send)
+    key = add_carl(app, hosts, password=None)
+    assert app.target == key
+    assert app.send("hello carl") is True
+    assert pump(tk_root, lambda: app.store.messages())
+    assert [(host, port) for host, port, _ in sent] == [(CARL, 7000)]
+    [msg] = app.store.messages(peer=CARL)
+    assert (msg.ip, msg.peer, msg.port, msg.direction, msg.status) == (CARL, CARL, 7000, "out", "success")
+    assert "→ Carl: hello carl" in log_text(app)
+    assert app.resolver.cached(CARL) == {"203.0.113.7"}  # learned from the send, no lookup
+    assert hosts.threads == []

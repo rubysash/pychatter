@@ -6,6 +6,7 @@ from collections.abc import Callable
 from tkinter import font as tkfont
 from tkinter import ttk
 
+from chatter.address import format_key, parse_key
 from chatter.colors import is_valid_hex
 from chatter.config import CONNECTION_COLORS
 from chatter.storage import Message
@@ -23,13 +24,14 @@ _UNDECRYPTED_UNKNOWN = "[invalid decryption, add this IP as a connection]"
 
 class LogView(ttk.Frame):
     """Each line reads "name: text" (outgoing: "→ name: text"), where name is the
-    connection's nickname, else the IP. Hovering a name shows the message's
-    timestamp and IP. Clicking a message calls `on_ip_click(ip)`."""
+    contact's nickname, else the message's peer (the contact's address, or the
+    sender IP). Hovering a name shows the message's timestamp and IP (where it
+    came from). Clicking a message calls `on_peer_click(peer)`."""
 
-    def __init__(self, parent, on_ip_click: Callable[[str], None],
+    def __init__(self, parent, on_peer_click: Callable[[str], None],
                  on_need_more: Callable[[], None] | None = None):
         super().__init__(parent)
-        self._on_ip_click = on_ip_click
+        self._on_peer_click = on_peer_click
         self._on_need_more = on_need_more
         self.limit = 100
         self._last_key = None
@@ -73,8 +75,9 @@ class LogView(ttk.Frame):
     def show(self, messages: list[Message], colors: dict[str, str],
              names: dict[str, str] | None = None) -> bool:
         """Redraw if the messages, colors or nicknames changed. Returns True when it redrew.
-        `colors` and `names` are keyed by "ip:port"; a message whose port matches
-        no connection uses the first connection with its IP."""
+        `colors` and `names` are keyed by connection key; a message is drawn as the
+        contact whose key is its peer and port, else the first contact with its peer
+        address, else as the bare address."""
         names = names or {}
         key = (tuple(m.id for m in messages), tuple(sorted(colors.items())), tuple(sorted(names.items())))
         if key == self._last_key:
@@ -85,8 +88,8 @@ class LogView(ttk.Frame):
         self.text.update_idletasks()  # settle layout so yview() is current
         at_bottom = self.text.yview()[1] == 1.0
         top = self.text.yview()[0]
-        ip_colors = _by_ip(colors)
-        ip_names = _by_ip(names)
+        address_colors = _by_address(colors)
+        address_names = _by_address(names)
 
         self.text["state"] = "normal"
         self.text.delete("1.0", "end")
@@ -95,17 +98,18 @@ class LogView(ttk.Frame):
                 self.text.tag_delete(tag)
         self._messages = list(messages)
         for i, m in enumerate(messages):
-            conn = f"{m.ip}:{m.port}"
-            color = colors.get(conn) or ip_colors.get(m.ip)
+            peer = m.peer or m.ip
+            conn = format_key(peer, m.port)
+            color = colors.get(conn) or address_colors.get(peer)
             ink = self.palette.ink(color if is_valid_hex(color) else CONNECTION_COLORS.get(color))
             self.text.tag_configure(ink, foreground=ink)
-            name = names.get(conn) or ip_names.get(m.ip) or m.ip
+            name = names.get(conn) or address_names.get(peer) or peer
             arrow = "→ " if m.direction == "out" else ""
             msg_tag = f"msg{i}"
             self.text.insert("end", f"{arrow}{name}", (ink, "name", msg_tag), ": ", (ink, msg_tag))
             text, suffix = m.text, _SUFFIXES.get(m.status, "")
             if m.status == "undecrypted":
-                text = _UNDECRYPTED_KNOWN if m.ip in ip_colors else _UNDECRYPTED_UNKNOWN
+                text = _UNDECRYPTED_KNOWN if peer in address_colors else _UNDECRYPTED_UNKNOWN
             body = "own" if m.direction == "out" else ink
             self.text.insert("end", f"{text}{suffix}", (body, msg_tag), "\n", ())
         self._tag_links()
@@ -152,7 +156,7 @@ class LogView(ttk.Frame):
                 webbrowser.open(m.group(0))
                 return
         message, _tags = self.message_at(event.x, event.y)
-        self._on_ip_click(message.ip if message else "")
+        self._on_peer_click((message.peer or message.ip) if message else "")
 
     def _on_motion(self, event) -> None:
         message, tags = self.message_at(event.x, event.y)
@@ -170,9 +174,12 @@ class LogView(ttk.Frame):
                 self._on_need_more()
 
 
-def _by_ip(by_key: dict[str, str]) -> dict[str, str]:
-    """The first value for each IP of a dict keyed by "ip:port"."""
+def _by_address(by_key: dict[str, str]) -> dict[str, str]:
+    """The first value for each address of a dict keyed by connection key."""
     result: dict[str, str] = {}
     for key, value in by_key.items():
-        result.setdefault(key.split(":")[0], value)
+        try:
+            result.setdefault(parse_key(key)[0], value)
+        except ValueError:  # not a connection key: nothing to fall back to
+            continue
     return result

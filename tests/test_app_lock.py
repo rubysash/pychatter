@@ -415,7 +415,7 @@ def test_lock_during_add_connection_message_raises_nothing(unlocked, tk_root, mo
     # The idle lock fires while "Success" is open: the lock destroys the dialog,
     # which then closes itself again.
     monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: unlocked.lock.lock())
-    dialog.ip_entry.insert(0, "10.0.2.9")
+    dialog.address_entry.insert(0, "10.0.2.9")
     dialog.port_entry.insert(0, "7000")
     dialog.add_button.invoke()
     assert not dialog.winfo_exists()
@@ -424,7 +424,7 @@ def test_lock_during_add_connection_message_raises_nothing(unlocked, tk_root, mo
     dialog = unlocked.open_add_connection()
     dialog.withdraw()
     monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: unlocked.lock.lock())
-    dialog.ip_entry.insert(0, "10.0.2.9")
+    dialog.address_entry.insert(0, "10.0.2.9")
     dialog.port_entry.insert(0, "x")
     dialog.add_button.invoke()
     assert not dialog.winfo_exists()

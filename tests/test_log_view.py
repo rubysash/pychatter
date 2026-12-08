@@ -99,7 +99,7 @@ def test_follows_bottom_when_at_bottom(view):
     assert view.text.yview()[1] == 1.0
 
 
-def test_click_calls_on_ip_click(tk_root):
+def test_click_calls_on_peer_click(tk_root):
     got = []
     v = LogView(tk_root, got.append)
     v.pack()
@@ -180,6 +180,29 @@ def test_undecrypted_known_ip_via_port_fallback(view):
 def test_unencrypted_suffix(view):
     view.show([msg(1, "hello", status="unencrypted")], {"10.0.0.1:5000": RED}, {"10.0.0.1:5000": "Bob"})
     assert line(view) == "Bob: hello  (not encrypted)"
+
+
+def test_hostname_contact_named_and_colored_by_peer(view):
+    got = []
+    view._on_peer_click = got.append
+    carl = Message("2026-01-01 00:00:01", "127.0.0.1", 7000, "hi", "in", "success", 1, peer="carl.test")
+    view.show([carl], {"carl.test:7000": RED, "127.0.0.1:7000": "#56D364"},
+              {"carl.test:7000": "Carl", "127.0.0.1:7000": "Loopy"})
+    assert line(view) == "Carl: hi"  # the contact, not whoever else has the sender IP
+    assert RED in tags_at(view, "hi")
+    x, y = _xy(view, "1.1")
+    view.text.event_generate("<Motion>", x=x, y=y)
+    assert view.tooltip.text == "2026-01-01 00:00:01  ·  127.0.0.1"  # where it came from
+    view.tooltip.hide()
+    view.text.event_generate("<Button-1>", x=x, y=y)
+    assert got == ["carl.test"]
+
+
+def test_ipv6_peer_falls_back_to_first_contact_with_the_address(view):
+    v6 = Message("2026-01-01 00:00:01", "2001:db8::5", 51000, "", "in", "undecrypted", 1, peer="2001:db8::5")
+    view.show([v6], {"[2001:db8::5]:6443": RED}, {"[2001:db8::5]:6443": "Vee"})
+    assert line(view) == "Vee: [invalid decryption, right-click the user]"
+    assert RED in tags_at(view, "invalid")
 
 
 def test_font_size_and_light_palette(view):

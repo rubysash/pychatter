@@ -4,14 +4,16 @@ Server handler threads and the send worker never touch Tk or the DB. They only
 put events on `MessageEvents.queue`, which the Tk thread drains:
     ("received", Message, Decoded)   ("sent", Message, msg_id | None)
     ("send_failed", Message, error)   ("server_error", text)
-Send events carry the generation they were queued in as a last element; take()
-drops those from before the latest forget_sends() (a lock reset).
+    ("resolved", key)  (refresh_addresses() finished looking the name up)
+Send and resolved events carry the generation they were queued in as a last
+element; take() drops those from before the latest forget_sends() (a lock reset).
 """
 import datetime
 import queue
 import threading
 import time
 
+from chatter.address import format_key, is_ip, parse_key
 from chatter.keyring import KeyRing
 from chatter.network import send_message
 from chatter.storage import Message
@@ -25,22 +27,46 @@ class MessageEvents:
     def __init__(self, keyring: KeyRing) -> None:
         self.keyring = keyring
         self.queue: queue.Queue = queue.Queue()
-        self._outbox: queue.Queue = queue.Queue()  # (ip, port, text, timestamp, generation); None = stop
+        self._outbox: queue.Queue = queue.Queue()  # (address, port, text, timestamp, generation); None = stop
         self._worker: threading.Thread | None = None  # only touched by the Tk thread
         self._generation = 0  # bumped by forget_sends(); only written by the Tk thread
 
-    def send(self, ip: str, port: int, text: str) -> None:
-        """Queue a send for the single worker thread, which sends in submission
-        order; the outcome arrives as an event. The timestamp is taken now,
-        when the user pressed Send."""
+    def send(self, address: str, port: int, text: str) -> None:
+        """Queue a send to a contact's (normalized) address for the single worker
+        thread, which sends in submission order; the outcome arrives as an event.
+        The timestamp is taken now, when the user pressed Send."""
         if self._worker is None or not self._worker.is_alive():
             self._worker = threading.Thread(target=self._run, daemon=True)
             self._worker.start()
-        self._outbox.put((ip, port, text, now(), self._generation))
+        self._outbox.put((address, port, text, now(), self._generation))
+
+    def refresh_addresses(self, key: str) -> bool:
+        """For a hostname contact whose cached IPs are stale: look the name up on a
+        background thread (never the caller's: it may be the Tk thread) and queue
+        ("resolved", key) when done, whether or not the lookup worked. Returns True
+        when it started one; False when there is nothing to look up (an IP contact,
+        a fresh answer, no resolver)."""
+        resolver = self.keyring.resolver
+        try:
+            address, _ = parse_key(key)
+        except ValueError:
+            return False
+        if resolver is None or is_ip(address) or not resolver.is_stale(address):
+            return False
+        threading.Thread(target=self._refresh, args=(key, self._generation), daemon=True,
+                         name=f"refresh {address}").start()
+        return True
+
+    def _refresh(self, key: str, generation: int) -> None:
+        try:
+            self.keyring.addresses_for(key, refresh=True)  # bounded by the resolver's timeout
+        finally:  # the retry runs even if the lookup went wrong
+            self.queue.put(("resolved", key, generation))
 
     def forget_sends(self) -> None:
         """Lock reset: sends queued so far are never sent, and the outcome of one
-        already in flight is discarded instead of being saved under the new vault."""
+        already in flight (or of a lookup started by refresh_addresses) is discarded
+        instead of being acted on under the new vault."""
         self._generation += 1
         stop = False
         while True:
@@ -56,12 +82,12 @@ class MessageEvents:
     def received(self, ip: str, port: int, data: bytes) -> None:
         """ChatServer on_message callback (server handler thread): opens the
         frame here, off the Tk thread."""
-        decoded = self.keyring.decode(ip, data, time.time())
+        decoded = self.keyring.decode(ip, data, time.time())  # may look hostname contacts up
         if decoded.status == "success" and decoded.conn_key:
-            port = int(decoded.conn_key.rpartition(":")[2])
+            port = parse_key(decoded.conn_key)[1]
         payload = data if decoded.status == "undecrypted" else None
         self.queue.put(("received", Message(now(), ip, port, decoded.text, "in", decoded.status,
-                                            payload=payload), decoded))
+                                            payload=payload, peer=decoded.peer), decoded))
 
     def server_error(self, text: str) -> None:
         """ChatServer on_error callback (server thread)."""
@@ -76,7 +102,7 @@ class MessageEvents:
                 event = self.queue.get_nowait()
             except queue.Empty:
                 return batch
-            if event[0] in ("sent", "send_failed"):
+            if event[0] in ("sent", "send_failed", "resolved"):
                 *event, generation = event
                 if generation != self._generation:
                     continue
@@ -108,22 +134,29 @@ class MessageEvents:
             except queue.Empty:
                 return
             if item is not None:
-                ip, port, text, timestamp, generation = item
-                self.queue.put(("send_failed", Message(timestamp, ip, port, text, "out", "failure"),
+                address, port, text, timestamp, generation = item
+                self.queue.put(("send_failed", _sent(timestamp, address, port, text, "failure"),
                                 TimeoutError("not sent before closing"), generation))
 
     def _run(self) -> None:
         while (item := self._outbox.get()) is not None:
             self._send(*item)
 
-    def _send(self, ip: str, port: int, text: str, timestamp: str, generation: int) -> None:
+    def _send(self, address: str, port: int, text: str, timestamp: str, generation: int) -> None:
+        key = format_key(address, port)
         try:
-            data, msg_id = self.keyring.encode(f"{ip}:{port}", text)
+            data, msg_id = self.keyring.encode(key, text)
             if generation != self._generation:  # reset meanwhile: the keyring may be empty now
                 return
-            send_message(ip, port, data)
+            connected = send_message(address, port, data)
         except Exception as e:  # the worker must outlive any one bad send
-            self.queue.put(("send_failed", Message(timestamp, ip, port, text, "out", "failure"), e,
-                            generation))
+            self.queue.put(("send_failed", _sent(timestamp, address, port, text, "failure"), e, generation))
         else:
-            self.queue.put(("sent", Message(timestamp, ip, port, text, "out"), msg_id, generation))
+            if connected:  # a hostname contact's fresh address, learned for free
+                self.keyring.note_sent(key, [connected])
+            self.queue.put(("sent", _sent(timestamp, address, port, text), msg_id, generation))
+
+
+def _sent(timestamp: str, address: str, port: int, text: str, status: str = "success") -> Message:
+    """An outgoing message: filed under the target address, which is also its ip."""
+    return Message(timestamp, address, port, text, "out", status, peer=address)
