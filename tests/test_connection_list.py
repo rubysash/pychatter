@@ -2,7 +2,7 @@ from tkinter import ttk
 
 from chatter.colors import contrast_ratio
 from chatter.config import UI_COLORS
-from chatter.connection_list import ALL_LOGS, TREE_STYLE, ConnectionList
+from chatter.connection_list import ALL_LOGS, ICON_GAP, TREE_STYLE, ConnectionList
 from chatter.storage import Connection
 from chatter.theme import Palette
 
@@ -338,3 +338,32 @@ def test_search_hiding_everything_leaves_all_logs(tk_root):
     _right_click(cl, tk_root, "all")
     assert selected == [None]
     assert cl.menu.index("end") is None
+
+
+def _image_size(cl, item):
+    image = cl.tree.item(item, "image")[0]
+    return int(cl.tk.call("image", "width", image)), int(cl.tk.call("image", "height", image))
+
+
+def _layout_elements(layout):
+    for name, options in layout:
+        yield name
+        yield from _layout_elements(options.get("children", []))
+
+
+def test_no_indicator_strip_left_of_the_icons(tk_root):
+    cl = _make(tk_root, conns=[A, B])
+    elements = list(_layout_elements(ttk.Style().layout(TREE_STYLE + ".Item")))
+    assert "Treeitem.image" in elements and "Treeitem.text" in elements
+    assert "Treeitem.indicator" not in elements
+    for item in ("all", A.key, B.key):
+        assert cl.tree.identify_element(2, _row_point(cl, item)[1]) == "image"  # icon at the left edge
+
+
+def test_gap_between_icon_and_name_same_on_every_row(tk_root):
+    cl = _make(tk_root, conns=[A, B])
+    for font_size in (8, 20):
+        cl.set_font_size(font_size)
+        size = cl.icon_size()
+        for item in ("all", A.key, B.key):
+            assert _image_size(cl, item) == (size + ICON_GAP, size)

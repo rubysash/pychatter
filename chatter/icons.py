@@ -52,15 +52,16 @@ def biohazard_image(color: str, size: int) -> Image.Image:
 
 
 class IconCache:
-    """One PhotoImage per (kind, color, size). Tk drops an image when its Python
+    """One PhotoImage per (kind, color, size, pad). Tk drops an image when its Python
     object is collected, so the cache keeps every reference alive."""
 
     def __init__(self, master: tk.Misc) -> None:
         self._master = master
-        self._images: dict[tuple[str, str, int], ImageTk.PhotoImage] = {}
+        self._images: dict[tuple[str, str, int, int], ImageTk.PhotoImage] = {}
 
-    def get(self, kind: Kind, color: str, size: int) -> ImageTk.PhotoImage:
-        key = (kind, color, size)
+    def get(self, kind: Kind, color: str, size: int, pad: int = 0) -> ImageTk.PhotoImage:
+        """The `size` px icon, followed by `pad` transparent pixels on its right."""
+        key = (kind, color, size, pad)
         photo = self._images.get(key)
         if photo is None:
             if kind == "lock":
@@ -69,6 +70,10 @@ class IconCache:
                 img = biohazard_image(color, size)
             else:
                 img = blank_image(size)
+            if pad:
+                padded = Image.new("RGBA", (size + pad, size), CLEAR)
+                padded.paste(img, (0, 0))
+                img = padded
             photo = self._images[key] = ImageTk.PhotoImage(img, master=self._master)
         return photo
 

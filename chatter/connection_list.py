@@ -15,6 +15,19 @@ ALL_LOGS = "All Logs Combined"
 SEARCH_DELAY_MS = 1000  # typing pauses this long before the list filters
 TREE_STYLE = "Connections.Treeview"
 ALL_ITEM = "all"  # item id of the All Logs Combined row; connection rows use their "ip:port"
+ICON_GAP = 4  # transparent pixels between a row's icon and its name
+
+
+def _without(layout: list, element: str) -> list:
+    """A ttk layout spec with `element` removed at any depth."""
+    kept = []
+    for name, options in layout:
+        if name == element:
+            continue
+        if "children" in options:
+            options = {**options, "children": _without(options["children"], element)}
+        kept.append((name, options))
+    return kept
 
 
 class ConnectionList(ttk.Frame):
@@ -115,7 +128,7 @@ class ConnectionList(ttk.Frame):
         size, bg = self.icon_size(), self.palette.bg
         red = self.palette.ink(UI_COLORS["server_stopped"])
         self._row_icons = {ALL_ITEM: ""}
-        self._paint(ALL_ITEM, self._icons.get("blank", bg, size), self.palette.fg)
+        self._paint(ALL_ITEM, self._icons.get("blank", bg, size, ICON_GAP), self.palette.fg)
         for conn in self._visible:
             if conn.encrypted:
                 icon, image_color, ink = "lock", UI_COLORS["server_running"], self.palette.ink(conn.color)
@@ -125,7 +138,7 @@ class ConnectionList(ttk.Frame):
                 icon, image_color, ink = "biohazard-dim", MUTED, self.palette.ink(conn.color)
             kind = "lock" if icon == "lock" else "biohazard"
             self._row_icons[conn.key] = icon
-            self._paint(conn.key, self._icons.get(kind, readable_on(image_color, bg), size), ink)
+            self._paint(conn.key, self._icons.get(kind, readable_on(image_color, bg), size, ICON_GAP), ink)
 
     def _paint(self, item: str, image, ink: str) -> None:
         self.tree.item(item, image=image)
@@ -171,6 +184,8 @@ class ConnectionList(ttk.Frame):
                         rowheight=max(self.font.metrics("linespace"), self.icon_size()) + 4)
         # No selected-foreground mapping, so a selected row keeps its own (tag) text color.
         style.map(TREE_STYLE, background=[("selected", p.select_bg)], foreground=[])
+        # Rows have no children, so drop the expand indicator and the empty strip it leaves.
+        style.layout(TREE_STYLE + ".Item", _without(style.layout("Treeview.Item"), "Treeitem.indicator"))
         self.tree.column("#0", width=30 * self.font.measure("0"))
         self._icons.clear()
 

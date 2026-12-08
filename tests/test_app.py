@@ -469,6 +469,7 @@ def test_theme_switch_saves_and_recolors(app, store):
         assert app.log_view.text.cget("bg").lower() == "#ffffff"
         assert ttk.Style().lookup(TREE_STYLE, "fieldbackground").lower() == "#ffffff"
         assert str(app.connection_list.tree.cget("style")) == TREE_STYLE
+        assert "Treeitem.indicator" not in str(ttk.Style().layout(TREE_STYLE + ".Item"))  # re-applied
         assert app.message_input._text.cget("bg").lower() == "#ffffff"
     finally:
         app.set_theme("darkly")  # the Style is shared by every test
