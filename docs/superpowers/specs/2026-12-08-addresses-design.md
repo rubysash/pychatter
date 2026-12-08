@@ -54,6 +54,9 @@ address a connection.
   hostname contact whose cache entry is missing or older than **10 minutes** is looked up (on the server's
   handler thread, never the Tk thread; each lookup bounded to a few seconds), the cache is updated, and the
   match is retried once. Then decryption works as today (passwords are tried in order).
+- The same refresh also runs when an encrypted message from a matched IP opens with none of the matched
+  contacts' passwords (e.g. a hostname contact now behind another contact's router IP); the same staleness
+  and a 60-second back-off after a failed lookup bound it (added during the build, accepted in review).
 - A send to a hostname contact also refreshes that contact's cache entry from the IPs the connect call used
   (my call; free, no extra lookup). If that's awkward, the builder may skip it.
 - Several contacts may share an IP (same router); that already works by trying their passwords.
