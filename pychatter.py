@@ -4,9 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
 import sqlite3
-import threading
 import queue
-import socket
 import datetime
 import time
 
@@ -21,6 +19,7 @@ from chatter.config import (
 from chatter.colors import (
     color_name_for, color_option_label, is_readable, is_valid_hex, next_unused_color,
 )
+from chatter import network
 from chatter.storage import ChatStore, Message
 
 
@@ -31,16 +30,11 @@ store = ChatStore(DB_PATH)
 message_history = []
 history_index = -1  # Tracks the position in the history
 
-# Global variable to hold the server socket
-server_socket_instance = None
-server_thread_stop_event = threading.Event()  # Event to signal the server thread to stop
-
 # for sound
 last_sound_time = 0  # Tracks the last time a sound was played
 sound_effects = {}
 
 # Log Polling
-server_active = False
 latest_log_timestamp = None
 
 # Colors
@@ -124,148 +118,59 @@ def initialize_color_tags(log_text):
 
 
 # Client/Server Related
+# Temporary module-level server (Task 7 moves it into ChatApp).
+server = None
+
+def server_is_running():
+    return server is not None and server.is_running
+
 def send_message(ip, port, message, log_callback):
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_socket:
-            client_socket.connect((ip, port))
-            client_socket.sendall(message.encode("utf-8"))
-            timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            log_callback(f"[{timestamp}] {ip}:{port}: {message}")
-            save_message(timestamp, ip, port, message, "out", "success")
-    except Exception as e:
+        network.send_message(ip, port, message)
+        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log_callback(f"[{timestamp}] {ip}:{port}: {message}")
+        save_message(timestamp, ip, port, message, "out", "success")
+    except OSError as e:
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_callback(f"[{timestamp}] Failed to send message to {ip}:{port}. Error: {e}")
         save_message(timestamp, ip, port, message, "out", "failure")
         messagebox.showerror("Error", f"Failed to send message: {e}")
 
-def start_server_with_default(server_port_entry, message_queue, log_callback):
-    """
-    Start the server and enable the polling mechanism.
-    """
-    global server_active
-    port = server_port_entry.get()
-    try:
-        port = int(port) if port else DEFAULT_PORT
-        if server_active:
-            log_callback("Server is already running.")
-            return  # Prevent starting a new server instance
-        start_server(port, message_queue, log_callback)
-        server_active = True  # Set the flag to indicate the server is running
-        log_callback("Server started successfully.")
-    except ValueError:
-        messagebox.showerror("Error", "Port must be a valid number")
-    except Exception as e:
-        log_callback(f"Error starting server: {e}")
-
-def start_server(listen_port, message_queue, log_callback):
-    """
-    Starts a server to listen on a given port for incoming connections.
-    Ensures no duplicate server starts and handles client connections in separate threads.
-    
-    :param listen_port: Port number for the server to listen on.
-    :param message_queue: Queue for passing received messages.
-    :param log_callback: Function to log messages or errors.
-    """
-    global server_socket_instance, server_thread_stop_event
-
-    def server_thread():
-        """
-        The main server loop that listens for incoming connections
-        and starts a new thread to handle each client.
-        """
+def make_server(message_queue, log_callback):
+    def on_message(ip, port, text):
+        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log_callback(f"[{timestamp}] {ip}:{port}: {text}")
+        save_message(timestamp, ip, port, text, "in")
+        # Never block on the queue: a blocking put() hung handlers after the 10th message.
         try:
-            # Create and configure the server socket
-            server_socket_instance = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            server_socket_instance.bind(("0.0.0.0", listen_port))
-            server_socket_instance.listen(10)  # Allow up to 10 pending connections
-            log_callback(f"Server listening on port {listen_port}...")
-
-            while not server_thread_stop_event.is_set():
-                try:
-                    server_socket_instance.settimeout(1.0)  # Timeout for accept()
-                    conn, addr = server_socket_instance.accept()  # Wait for a connection
-                    log_callback(f"New connection from {addr[0]}:{addr[1]}")
-                    # Start a new thread to handle the client
-                    threading.Thread(target=handle_client, args=(conn, addr), daemon=True).start()
-                except socket.timeout:
-                    continue  # Allow the loop to check for `server_thread_stop_event`
-                except Exception as e:
-                    log_callback(f"Error accepting client: {e}")
-        except Exception as e:
-            log_callback(f"Fatal server error: {e}")
-        finally:
-            # Ensure the server socket is properly closed
-            if server_socket_instance:
-                server_socket_instance.close()
-                server_socket_instance = None
-            log_callback("Server thread exiting.")
-
-    def handle_client(conn, addr):
-        """
-        Handles communication with a single client.
-        Receives data, logs the message, and saves it to the database.
-        """
-        try:
-            # Read until the sender closes the socket (senders close right after
-            # sendall), so long multiline messages are not cut off at 1024 bytes.
-            conn.settimeout(10.0)
-            chunks = []
-            while True:
-                chunk = conn.recv(4096)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            data = b"".join(chunks).decode("utf-8", errors="replace")
-            if data:
-                timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                log_callback(f"[{timestamp}] {addr[0]}:{addr[1]}: {data}")
-                # Save first, and never block on the queue: nothing consumes it yet,
-                # so a blocking put() hung every handler after the 10th message.
-                save_message(timestamp, addr[0], addr[1], data, "in")
-                try:
-                    message_queue.put_nowait((timestamp, addr[0], addr[1], data))
-                except queue.Full:
-                    pass
-        except Exception as e:
-            log_callback(f"Error handling client {addr}: {e}")
-        finally:
-            conn.close()
-
-    # Ensure no duplicate server starts
-    if server_active:
-        log_callback("Server is already active.")
-        return
-
-    # Clear the stop event and start the server thread
-    server_thread_stop_event.clear()
-    threading.Thread(target=server_thread, daemon=True).start()
-    log_callback("Server thread started.")
-
-def stop_server(log_callback):
-    global server_thread_stop_event, server_socket_instance
-    server_thread_stop_event.set()
-    if server_socket_instance:
-        try:
-            server_socket_instance.close()
-        except Exception as e:
-            log_callback(f"Error closing server socket: {e}")
-        finally:
-            server_socket_instance = None
-    log_callback("Server stopping...")
+            message_queue.put_nowait((timestamp, ip, port, text))
+        except queue.Full:
+            pass
+    return network.ChatServer(on_message, log_callback)
 
 def toggle_server_status(start_button, server_port_entry, message_queue, log_callback, connections_listbox, log_text, current_log_label, freeze_logs):
-    global server_active
+    global server
 
-    if server_active:  # Stop the server
-        stop_server(log_callback)
+    if server_is_running():  # Stop the server
+        log_callback("Server stopping...")
+        server.stop()
         start_button.config(text="Start Server", style="ServerStopped.TButton")
-        server_active = False
-    else:  # Start the server
-        start_server_with_default(server_port_entry, message_queue, log_callback)
-        if server_active:  # Server started successfully
-            start_button.config(text="Server Running", style="ServerRunning.TButton")
-            poll_logs(connections_listbox, log_text, current_log_label, freeze_logs)
-
+        return
+    raw_port = server_port_entry.get()
+    try:
+        port = int(raw_port) if raw_port else DEFAULT_PORT
+    except ValueError:
+        messagebox.showerror("Error", "Port must be a valid number")
+        return
+    server = make_server(message_queue, log_callback)
+    try:
+        server.start(port)
+    except OSError as e:
+        messagebox.showerror("Error", f"Could not start server on port {port}: {e}")
+        return
+    log_callback(f"Server listening on port {port}...")
+    start_button.config(text="Server Running", style="ServerRunning.TButton")
+    poll_logs(connections_listbox, log_text, current_log_label, freeze_logs)
 
 
 # Database Save Functions
@@ -444,10 +349,10 @@ def poll_logs(connections_listbox, log_text, current_log_label, freeze_logs):
     Only displays the latest 25 logs.
     Respects the freeze_logs toggle to pause polling if needed.
     """
-    global latest_log_timestamp, server_active
+    global latest_log_timestamp
 
     # Skip polling if the server is not active or logs are frozen
-    if not server_active or freeze_logs.get():
+    if not server_is_running() or freeze_logs.get():
         log_text.after(1000, lambda: poll_logs(connections_listbox, log_text, current_log_label, freeze_logs))
         return
 
