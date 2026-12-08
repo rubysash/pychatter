@@ -31,6 +31,14 @@
 - Run tests with `.venv/Scripts/python.exe -m pytest -q`.
 - End state: `APP_VERSION = "1.3.0"`.
 
+## Execution Rulings (pre-flight, 2026-12-07)
+
+- **L-R1:** `LockScreen.stop()` cancels its timers, unbinds its `bind_all` sequences and destroys its frames. `ChatApp.close()` calls it; tests call it in teardown (the test Tk root is session-scoped).
+- **L-R2:** The Lock Settings dialog lives in `chatter/lock_settings.py` (`LockSettingsDialog(tk.Toplevel)`), which keeps `app.py` near 300 lines.
+- **L-R3:** Task 3 also fixes two leftovers from the cleanup's final review: at close, sends still queued after the join deadline are saved with status "failure"; and ChatApp removes its variable traces on close.
+
+**Status:** Running subagent-driven on branch `cleanup-and-lock`, after the cleanup plan completed.
+
 ## Review Focus
 
 1. **Enter in the password field** must unlock and must *not* trigger the window-level Enter→Send binding. Owned by Task 2 (`test_return_unlocks_without_reaching_window_binding`) and Task 3 (`test_enter_while_locked_does_not_send`).
