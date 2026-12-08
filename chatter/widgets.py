@@ -100,6 +100,12 @@ class MessageInput(ttk.Frame):
     def clear(self) -> None:
         self._text.delete("1.0", "end")
 
+    def forget(self) -> None:
+        """Drop the draft, the sent-message history and the undo stack (lock reset)."""
+        self.clear()
+        self._history = MessageHistory()
+        self._text.edit_reset()
+
     def focus(self) -> None:
         self._text.focus_set()
 

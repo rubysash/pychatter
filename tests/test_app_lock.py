@@ -1,11 +1,14 @@
 """ChatApp with the lock screen wired in (Task 3)."""
 import re
+import threading
 from tkinter import messagebox
+from types import SimpleNamespace
 
 import pytest
 from conftest import TEST_PW as PW
-from test_app import StubSounds, _close, log_text, pump, show, start_server_on_free_port
+from test_app import StubSounds, _close, log_text, pump, settle, show, start_server_on_free_port
 
+from chatter import messaging
 from chatter.app import ChatApp
 from chatter.connection_list import ALL_LOGS
 from chatter.encryption_badge import ALL_TEXT
@@ -300,8 +303,15 @@ def test_unlock_loads_data(make_app, store):
     assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS, "Alice")
 
 
-def test_reset_clears_everything_decrypted(make_app, store, tk_root):
+def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch):
     seed(store)
+    gate, wire_sent = threading.Event(), []
+
+    def held_send(ip, port, data):  # the first send is in flight until the gate opens
+        wire_sent.append(data)
+        gate.wait(5)
+
+    monkeypatch.setattr(messaging, "send_message", held_send)
     app = make_app()
     assert app.lock.try_unlock(PW)
     start_server_on_free_port(app)
@@ -309,9 +319,32 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root):
     assert "Alice: top secret" in log_text(app)
     assert "Alice" in app.connection_list.listbox.get(0, "end")
     assert app.message_input.recipient_label.cget("text") == "To: Alice"
+    box = app.message_input
+    box._text.insert("1.0", "hello secret self")
+    box.submit()  # in flight (held) when the reset happens
+    assert pump(tk_root, lambda: wire_sent)
+    box._text.insert("1.0", "queued behind it")
+    box.submit()  # still queued at the reset: never sent afterwards
+    box._text.insert("1.0", "unsent draft")
+    app.connection_list.search.set("Ali")  # the filter job is still pending
+    form = app.connection_form
+    for entry, value in ((form.ip_entry, "10.9.9.9"), (form.port_entry, "7001"),
+                         (form.nickname_entry, "Carol")):
+        entry.insert(0, value)
     app.lock.lock()
     app.lock._ask_reset = lambda: True
     assert app.lock.reset()
+    assert box.text == ""
+    box._navigate(SimpleNamespace(keysym="Up"))  # Up on the first line recalls nothing
+    assert box.text == ""
+    box._text.tk.call("catch", f"{box._text} edit undo")  # nothing to undo either
+    assert box.text == ""
+    assert app.connection_list.search.get() == ""
+    assert app.connection_list._search_job is None
+    assert (form.ip_entry.get(), form.port_entry.get(), form.nickname_entry.get()) == ("", "", "")
+    gate.set()
+    app.events.join_senders(5)  # the in-flight send finishes after the reset
+    assert len(wire_sent) == 1  # the queued one was dropped, not sent as plain text
     assert not app.server.is_running
     assert log_text(app).strip() == ""
     assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS,)
@@ -323,10 +356,14 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root):
     new_pw = "Brand-New-Pass-9"
     assert app.lock.create_password(new_pw, new_pw) is None
     tk_root.update()
+    settle(tk_root, 0.3)  # several drain cycles under the new vault
     assert "top secret" not in log_text(app)
     names = app.connection_list.listbox.get(0, "end")
     assert "Alice" not in names
     assert names == (ALL_LOGS, "10.0.4.1:7000")  # fresh data loaded after the reset
+    assert app.store.messages() == []  # the pre-reset send's "sent" event was dropped
+    assert "hello secret self" not in log_text(app)
+    assert "sent" not in app.sounds.played
 
 
 def test_lock_closes_password_dialog(unlocked):

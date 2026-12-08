@@ -421,7 +421,9 @@ class ChatApp:
         that is still on screen or in memory; the next unlock loads afresh."""
         if self.server.is_running:
             self.server_panel.toggle()
-        self.events.take()  # received before the reset: there is no vault to save them in
+        # Queued events have no vault to be saved in; sends from before the reset are
+        # dropped, and the outcome of one still in flight is discarded when it arrives.
+        self.events.forget_sends()
         self._loaded = False
         self.keyring.update([])
         self.log_view.clear()
@@ -429,6 +431,11 @@ class ChatApp:
         self._on_connections_reloaded([])
         self.set_target(None)
         self._update_heading()
+        # Typed text belongs to the owner too: the draft, Up history and undo stack,
+        # the search box and the Add Connection fields.
+        self.message_input.forget()
+        self.connection_list.clear_search()
+        self.connection_form.clear(self.connection_form.color.get())
 
     def _on_connections_reloaded(self, conns: list[Connection]) -> None:
         self.badge.set_state(all(c.encrypted for c in conns))

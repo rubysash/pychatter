@@ -644,7 +644,7 @@ def test_unreadable_password_blocks_send(app, dialogs, monkeypatch):
 def test_send_failed_unreadable_shows_password_copy(app, tk_root, dialogs):
     app.add_connection("10.0.3.7", "7000", "Dee", CORAL)
     failed = Message("2026-12-07 10:00:00", "10.0.3.7", 7000, "x", "out", "failure")
-    app.events.queue.put(("send_failed", failed, UnreadablePasswordError("10.0.3.7:7000")))
+    app.events.queue.put(("send_failed", failed, UnreadablePasswordError("10.0.3.7:7000"), 0))
     assert pump(tk_root, lambda: errors(dialogs))
     assert errors(dialogs) == [("showerror", "Error", "Can't read the saved password for Dee: "
                                                       "right-click the user and set it again")]
