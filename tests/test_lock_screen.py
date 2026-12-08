@@ -1,3 +1,4 @@
+import sys
 import time
 import tkinter as tk
 
@@ -214,6 +215,11 @@ def test_enter_handler_in_create_view(tk_root, parts):
 
 
 @pytest.mark.focus
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Tk on Windows never dispatches synthetic <KP_Enter>; "
+    "the physical keypad Enter key arrives as Return, which is tested",
+)
 def test_keypad_enter_unlocks_without_reaching_root(tk_root, parts):
     seen = _root_enter_recorder(tk_root)
     lock, _, _ = locked(parts, tk_root)
