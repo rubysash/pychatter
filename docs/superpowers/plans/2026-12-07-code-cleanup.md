@@ -65,6 +65,7 @@
 - **R8** (added during Task 3): `pychatter.py` keeps CRLF line endings; new files use LF.
 - **R9** (Task 5): `MessageInput` owns the input row (Text, scrollbar, Send, hint) and exposes `submit()`. `on_send` returning False keeps the text.
 - **R10** (Task 6): `LogView.limit` (default 100) becomes 500 when the scrollbar is released near the top and calls `on_need_more()`. Callers query with `log_view.limit` and reset it to 100 when the filter changes.
+- **R11** (Task 7): `ChatApp.close()` cancels its `after()` loops, stops the server and unbinds its root bindings. `main()` and tests call it.
 - **Testing note** (Task 5): `tk_root` is session-scoped. Tests must clean up any root bindings, grid configuration and `after()` callbacks they create.
 
 ## Target Layout
@@ -219,7 +220,7 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
 - Consumes: `Message`, `connection_colors()` (Task 1).
 - Produces: `class LogView(ttk.Frame)` with `(parent, on_ip_click: Callable[[str], None])`, `show(messages: list[Message], colors: dict[str, str]) -> bool` (True if it redrew) and `append_notice(text: str) -> None` (server status lines, drawn in grey).
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_skips_redraw_when_unchanged`: the same messages and colors twice give `True` then `False`.
   - `test_redraws_when_color_changes`.
   - `test_outgoing_white_bold_incoming_colored`: the `"out"` line carries tag `"own"` and the `"in"` line carries that connection's color tag.
@@ -227,10 +228,12 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
   - `test_links_tagged`: `"see https://example.com"` puts `"hyperlink"` on the URL range.
   - `test_keeps_scroll_when_scrolled_up`: show 200 messages, `yview_moveto(0)`, show 201; `yview()[0] < 0.1` (F6).
   - `test_follows_bottom_when_at_bottom`: when already at the bottom, a new message keeps `yview()[1] == 1.0`.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Compare `(tuple(m.id for m in messages), tuple(sorted(colors.items())))` with the last render and return False when they match. Remember whether `yview()[1] == 1.0` before redrawing; restore the old position if it wasn't.
-- [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `refactor: LogView with change detection and stable scroll`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.** Compare `(tuple(m.id for m in messages), tuple(sorted(colors.items())))` with the last render and return False when they match. Remember whether `yview()[1] == 1.0` before redrawing; restore the old position if it wasn't.
+- [x] **Step 4: Run.** Expected: PASS.
+- [x] **Step 5: Commit** `refactor: LogView with change detection and stable scroll`
+
+> **Done:** `d462410`. 51 tests passing. F6 and F10 are fixed. Ruling R10 (load-more window) is implemented through `refresh_log`. `LogView.clear()` was added for Delete Logs.
 
 ### Task 7: `ChatApp` and the entry point
 
