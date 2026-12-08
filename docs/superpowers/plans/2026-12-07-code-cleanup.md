@@ -61,6 +61,8 @@
 - **R4:** `ChatApp` grids `main_frame` at root row 0, column 0, both with weight 1.
 - **R5:** `ChatApp.__init__` calls `self._repair_colors()`; `main()` doesn't call private methods.
 - **R6:** Ruff excludes `tools/` (`extend-exclude = ["tools"]`).
+- **R7** (added during Task 3): pytest runs with `addopts = "--capture=sys"` in `pyproject.toml`, because fd-level capture intermittently breaks Tcl init on Windows. Task 8 adds ruff config to the existing file.
+- **R8** (added during Task 3): `pychatter.py` keeps CRLF line endings; new files use LF.
 
 ## Target Layout
 
@@ -153,17 +155,19 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
   - `send_message(ip: str, port: int, text: str, timeout: float = 5.0) -> None`: raises `OSError` on failure.
   - `class ChatServer(on_message: Callable[[str, int, str], None], on_error: Callable[[str], None])` with `start(port: int) -> int` (binds synchronously, returns the bound port so 0 means ephemeral, raises `OSError` if busy), `stop() -> None` (closes the socket and joins the accept thread, 2 s max), and an `is_running: bool` property. `on_message(ip, port, text)` runs on a handler thread.
 
-- [ ] **Step 1: Write the failing tests** (each uses `start(0)`):
+- [x] **Step 1: Write the failing tests** (each uses `start(0)`):
   - `test_roundtrip_multiline_unicode`: send `"line1\nlïne2 🔒" + "x" * 5000`; `on_message` receives it exactly.
   - `test_fifteen_messages_all_delivered` (F3): send 15 and receive 15.
   - `test_receives_from_legacy_client`: raw `socket.create_connection`, `sendall(b"hi")`, close; receives `"hi"`.
   - `test_restart_same_port_immediately` (F2): `p = s.start(0); s.stop(); s.start(p)` doesn't raise and a message still arrives.
   - `test_start_on_busy_port_raises`: a second server on the same port raises `OSError`.
   - `test_send_to_closed_port_raises_fast`: `send_message("127.0.0.1", <unused port>, "x", timeout=1)` raises `OSError` within 2 s.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Bind and listen in `start()` with `SO_REUSEADDR` off (on Windows it allows double binds). Accept with a 0.5 s timeout until a per-start `threading.Event` is set. Read handler data until EOF with a 10 s timeout and decode UTF-8 with `errors="replace"`.
-- [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `refactor: ChatServer with synchronous bind and clean restart`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.** Bind and listen in `start()` with `SO_REUSEADDR` off (on Windows it allows double binds). Accept with a 0.5 s timeout until a per-start `threading.Event` is set. Read handler data until EOF with a 10 s timeout and decode UTF-8 with `errors="replace"`.
+- [x] **Step 4: Run.** Expected: PASS.
+- [x] **Step 5: Commit** `refactor: ChatServer with synchronous bind and clean restart`
+
+> **Done:** `33c6a77`, `e071080`, `c2f2308`, `db6a78b`. 27 tests passing. Added beyond the plan: the accept loop survives transient errors such as WSAECONNRESET (found in review). `pyproject.toml` was created early with pytest `--capture=sys` (ruling R7: pytest's fd capture intermittently broke Tcl init on Windows, failing 5 of 12 runs; with sys capture, 0 of 20). The server is a temporary module-level object in `pychatter.py` until Task 7. Note for Task 7: `stop()` can block up to 0.5 s; close the socket before joining.
 
 ### Task 4: `sound.py`
 
