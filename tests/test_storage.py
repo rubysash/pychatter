@@ -142,3 +142,32 @@ def test_failed_backfill_rolls_back_the_new_column(tmp_path, monkeypatch):
         "SELECT id, timestamp, ip, port, message, delivery_status FROM messages ORDER BY id").fetchall()
     check.close()
     assert rows_after == rows_before
+
+
+def test_nickname_saved_kept_on_recolor_and_renamed(store):
+    store.save_connection("1.2.3.4", 6443, "#FF7B72", "77something")
+    store.save_connection("1.2.3.4", 6443, "#56D364")  # recolor: None keeps the nickname
+    [conn] = store.connections()
+    assert (conn.nickname, conn.name, conn.color) == ("77something", "77something", "#56D364")
+    store.set_nickname("1.2.3.4", 6443, "")
+    [conn] = store.connections()
+    assert (conn.nickname, conn.name) == ("", "1.2.3.4:6443")
+    assert store.connection_names() == {}
+
+
+def test_connection_names_only_nicknamed(store):
+    store.save_connection("1.1.1.1", 1, "#FF7B72", "Bob")
+    store.save_connection("2.2.2.2", 1, "#56D364")
+    assert store.connection_names() == {"1.1.1.1:1": "Bob"}
+
+
+def test_migrates_v14_connections_table_to_add_nickname(tmp_path):
+    path = tmp_path / "v14.db"
+    make_v110_db(path)  # its connections table has no nickname column either
+    store = ChatStore(path)
+    store.init_schema()
+    store.init_schema()  # idempotent
+    [conn] = store.connections()
+    assert (conn.key, conn.nickname) == ("10.0.0.1:6443", "")
+    store.set_nickname("10.0.0.1", 6443, "Old Friend")
+    assert store.connection_names() == {"10.0.0.1:6443": "Old Friend"}

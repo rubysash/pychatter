@@ -11,7 +11,7 @@ from chatter.colors import is_readable
 from chatter.config import APP_TITLE
 from chatter.network import send_message
 from chatter.storage import Message
-from chatter.widgets import PLACEHOLDER
+from chatter.widgets import NO_RECIPIENT
 
 CORAL = "#FF7B72"
 SKY = "#79C0FF"
@@ -112,7 +112,7 @@ def test_server_callbacks_only_queue_events(app):
 
 def test_send_does_not_block_ui(app, tk_root, monkeypatch):
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: time.sleep(2))
-    app.add_connection("10.0.0.5", "7000", CORAL)
+    app.add_connection("10.0.0.5", "7000", "", CORAL)
     start = time.monotonic()
     assert app.send("x") is True
     assert time.monotonic() - start < 0.2
@@ -128,7 +128,7 @@ def test_send_failure_shows_error_once(app, tk_root, dialogs, monkeypatch):
         raise OSError("no route")
 
     monkeypatch.setattr(messaging, "send_message", boom)
-    app.add_connection("10.0.0.6", "7000", CORAL)
+    app.add_connection("10.0.0.6", "7000", "", CORAL)
     app.send("lost")
     assert pump(tk_root, lambda: errors(dialogs))
     settle(tk_root, 0.3)
@@ -142,7 +142,7 @@ def test_send_without_recipient_shows_error_and_keeps_text(app, dialogs):
     app.message_input._text.insert("1.0", "hello")
     app.message_input.submit()
     assert errors(dialogs) == [
-        ("showerror", "Error", "Choose who to send to under \"Their Connection\" first.")]
+        ("showerror", "Error", "Select who to send to in the Connections list first.")]
     assert app.message_input.text == "hello"
 
 
@@ -157,7 +157,7 @@ def test_toggle_server_twice_fast(app, tk_root, dialogs, monkeypatch):
     assert app.server.is_running
     assert [e for e in puts if e[0] == "server_error"] == []
     assert errors(dialogs) == []
-    assert app.server_panel.button.cget("text") == "Server Running"
+    assert app.server_panel.button.cget("text") == "Server On"
 
 
 def test_single_poll_loop(app):
@@ -169,37 +169,38 @@ def test_single_poll_loop(app):
     assert sum("_drain_events" in s for s in scripts) == 1
 
 
-def test_color_change_updates_heading_list_dropdown_and_chat(app):
+def test_color_change_updates_heading_list_recipient_and_chat(app):
     key = "10.0.0.7:7000"
-    app.add_connection("10.0.0.7", "7000", CORAL)
+    app.add_connection("10.0.0.7", "7000", "", CORAL)
     app.store.save_message(Message("2026-01-01 00:00:00", "10.0.0.7", 7000, "colored line", "in"))
     app.select_log_filter(key)
     app.set_connection_color(key, SKY)
     assert str(app.log_heading.cget("foreground")) == SKY
     assert app.connection_list.listbox.itemcget(0, "fg") == SKY
-    assert app.dropdown.cget("fg") == SKY
+    assert str(app.message_input.recipient_label.cget("foreground")) == SKY
     index = app.log_view.text.search("colored line", "1.0")
     assert SKY in app.log_view.text.tag_names(index)
     assert app.connection_list.selected() == key
 
 
-def test_delete_connection_resets_send_to_and_shows_all(app, dialogs):
+def test_delete_connection_clears_recipient_and_shows_all(app, dialogs):
     key = "10.0.0.8:7000"
-    app.add_connection("10.0.0.8", "7000", CORAL)
+    app.add_connection("10.0.0.8", "7000", "", CORAL)
     app.store.save_message(Message("2026-01-01 00:00:00", "10.0.0.8", 7000, "keep me", "out"))
     app.select_log_filter(key)
     assert heading(app) == f"Logs for: {key}"
-    app.delete_selected_connection()
+    app.delete_connection(key)
     assert [d[1] for d in dialogs if d[0] == "askyesno"] == ["Delete Connection"]
     assert app.store.connections() == []
-    assert app.dropdown.variable.get() == PLACEHOLDER
+    assert app.target is None
+    assert app.message_input.recipient_label.cget("text") == NO_RECIPIENT
     assert heading(app) == ALL_HEADING
     assert [m.text for m in app.store.messages()] == ["keep me"]
 
 
 def test_click_selected_again_shows_all(app, tk_root):
     key = "10.0.0.9:7000"
-    app.add_connection("10.0.0.9", "7000", CORAL)
+    app.add_connection("10.0.0.9", "7000", "", CORAL)
     app.select_log_filter(key)
     show(tk_root)
     listbox = app.connection_list.listbox
@@ -214,7 +215,7 @@ def test_click_selected_again_shows_all(app, tk_root):
 def test_enter_in_ip_field_adds_connection_not_send(app, tk_root, monkeypatch):
     sent = []
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: sent.append(a))
-    app.add_connection("10.0.0.10", "7000", CORAL)  # Send To has a recipient
+    app.add_connection("10.0.0.10", "7000", "", CORAL)  # now the recipient
     app.message_input._text.insert("1.0", "draft")
     show(tk_root)
     form = app.connection_form
@@ -233,7 +234,7 @@ def test_enter_in_ip_field_adds_connection_not_send(app, tk_root, monkeypatch):
 def test_enter_elsewhere_in_window_sends(app, tk_root, monkeypatch):
     sent = []
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: sent.append(a))
-    app.add_connection("10.0.0.12", "7000", CORAL)
+    app.add_connection("10.0.0.12", "7000", "", CORAL)
     app.message_input._text.insert("1.0", "via enter")
     show(tk_root)
     app.connection_list.listbox.focus_force()
@@ -253,7 +254,7 @@ def test_main_frame_contains_all_ui(app, tk_root):
             yield from walk(child)
 
     lock_frame = app.lock._frame  # the lock screen sits beside main_frame, in the same cell
-    outside = (app.main_frame, lock_frame, app.menubar)  # plus the Help menu bar
+    outside = (app.main_frame, lock_frame, app.menubar)  # plus the Settings / Help menu bar
     stray = [str(w) for w in walk(tk_root)
              if w not in outside and not str(w).startswith(prefix)
              and not any(str(w).startswith(str(o) + ".") for o in outside[1:])]
@@ -269,7 +270,7 @@ def test_save_connection_db_error_shows_dialog(app, dialogs, monkeypatch):
         raise sqlite3.OperationalError("disk I/O error")
 
     monkeypatch.setattr(app.store, "save_connection", boom)
-    app.add_connection("1.2.3.4", "6443", CORAL)  # must not raise
+    app.add_connection("1.2.3.4", "6443", "", CORAL)  # must not raise
     assert errors(dialogs) == [
         ("showerror", "Database Error", "Failed to save connection: disk I/O error")]
 
@@ -320,7 +321,7 @@ def test_close_saves_queued_and_in_flight_messages(app, monkeypatch):
 
     monkeypatch.setattr(messaging, "send_message", slow_send)
     start_server_on_free_port(app)
-    app.add_connection("10.0.0.13", "7000", CORAL)
+    app.add_connection("10.0.0.13", "7000", "", CORAL)
     app.send("late out")  # still in flight when close() starts
     send_message("127.0.0.1", app.server_panel.port, "late in")
     deadline = time.monotonic() + 2
@@ -341,7 +342,7 @@ def test_close_saves_sends_still_queued_after_deadline_as_failures(app, monkeypa
 
     monkeypatch.setattr(messaging, "send_message", stuck_send)
     monkeypatch.setattr(app_module, "SEND_JOIN_SECONDS", 0.2)
-    app.add_connection("10.0.0.14", "7000", CORAL)
+    app.add_connection("10.0.0.14", "7000", "", CORAL)
     app.send("stuck")
     app.send("never sent")
     assert started.wait(2)
@@ -381,8 +382,93 @@ def test_tab_order_matches_v110(app, tk_root):
     header = app.log_heading.master.winfo_children()
     delete_logs = next(w for w in header if str(w.cget("text")) == "Delete Logs")
     order, widget = [], delete_logs
-    for _ in range(3):
+    for _ in range(2):
         widget = widget.tk_focusNext()
         order.append(str(widget.cget("text")))
-    assert order == ["Freeze", "Lock", "Lock Settings…"]  # v1.3.0 adds the lock buttons
-    assert widget.tk_focusNext() is app.connection_list.listbox
+    assert order == ["Freeze", "Lock"]  # v1.5.0 moves Lock Settings to the Settings menu
+    assert widget.tk_focusNext() is app.connection_list.search_entry
+    assert app.connection_list.search_entry.tk_focusNext() is app.connection_list.listbox
+
+
+def test_nickname_shown_in_list_heading_log_and_recipient(app):
+    key = "10.0.0.20:7000"
+    app.add_connection("10.0.0.20", "7000", "77something", CORAL)
+    app.store.save_message(Message("2026-01-01 00:00:00", "10.0.0.20", 51000, "hi there", "in"))
+    assert app.connection_list.listbox.get(0) == "77something"
+    assert app.target == key
+    assert app.message_input.recipient_label.cget("text") == "To: 77something"
+    app.select_log_filter(key)
+    assert heading(app) == "Logs for: 77something"
+    assert "77something: hi there" in log_text(app)
+    assert "10.0.0.20" not in log_text(app)
+
+
+def test_rename_updates_everywhere(app):
+    key = "10.0.0.21:7000"
+    app.add_connection("10.0.0.21", "7000", "", CORAL)
+    app.select_log_filter(key)
+    asked = []
+    app.connections.rename(key, lambda prompt, current: asked.append(current) or "  1977Mustang ")
+    assert asked == [""]
+    assert app.store.connection_names() == {key: "1977Mustang"}
+    assert app.connection_list.listbox.get(0) == "1977Mustang"
+    assert heading(app) == "Logs for: 1977Mustang"
+    assert app.message_input.recipient_label.cget("text") == "To: 1977Mustang"
+    app.connections.rename(key, lambda prompt, current: None)  # cancelled
+    assert app.store.connection_names() == {key: "1977Mustang"}
+
+
+def test_adding_existing_connection_without_nickname_keeps_it(app, dialogs):
+    app.add_connection("10.0.0.22", "7000", "Bob", CORAL)
+    app.add_connection("10.0.0.22", "7000", "", SKY)
+    [conn] = app.store.connections()
+    assert (conn.nickname, conn.color) == ("Bob", SKY)
+
+
+def test_clicking_log_line_makes_sender_the_recipient(app):
+    app.add_connection("10.0.0.23", "7000", "Ann", CORAL)
+    app.add_connection("10.0.0.24", "7000", "Cy", SKY)
+    assert app.target == "10.0.0.24:7000"
+    app._on_log_ip_click("10.0.0.23")
+    assert app.target == "10.0.0.23:7000"
+    assert app.message_input.recipient_label.cget("text") == "To: Ann"
+
+
+def test_showing_all_messages_keeps_recipient(app):
+    app.add_connection("10.0.0.25", "7000", "Ann", CORAL)
+    app.select_log_filter(None)
+    assert app.target == "10.0.0.25:7000"
+
+
+def test_no_lock_settings_button_but_settings_menu(app):
+    texts = [str(w.cget("text")) for w in app.log_heading.master.winfo_children()
+             if w.winfo_class() == "TButton"]
+    assert "Lock Settings…" not in texts
+    assert app.menubar.entrycget(0, "label") == "Settings"
+    assert app.menubar.entrycget(1, "label") == "Help"
+
+
+def test_theme_switch_saves_and_recolors(app, store):
+    try:
+        app.set_theme("flatly")
+        assert store.get_setting("theme") == "flatly"
+        assert app.log_view.text.cget("bg").lower() == "#ffffff"
+        assert app.connection_list.listbox.cget("bg").lower() == "#ffffff"
+        assert app.message_input._text.cget("bg").lower() == "#ffffff"
+    finally:
+        app.set_theme("darkly")  # the Style is shared by every test
+    assert app.log_view.text.cget("bg").lower() == "#2f2f2f"
+
+
+def test_saved_theme_and_font_sizes_applied_at_startup(tk_root, store, dialogs):
+    store.set_setting("log_font_size", "16")
+    store.set_setting("list_font_size", "14")
+    app = ChatApp(tk_root, store, StubSounds())
+    try:
+        assert app.log_view.font.cget("size") == 16
+        assert app.connection_list.font.cget("size") == 14
+        assert app.settings_menu.log_font_size.get() == 16
+        app.set_log_font_size(11)
+        assert store.get_setting("log_font_size") == "11"
+    finally:
+        _close(app, tk_root)

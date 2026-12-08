@@ -1,9 +1,11 @@
 import pytest
 
+from chatter.colors import contrast_ratio
 from chatter.log_view import LogView
 from chatter.storage import Message
+from chatter.theme import Palette
 
-RED = "#FF0000"
+RED = "#FF7B72"  # Coral: readable on the dark theme, so drawn as is
 
 
 def msg(i, text="hi", direction="in", ip="10.0.0.1", port=5000, status="success"):
@@ -35,7 +37,13 @@ def test_skips_redraw_when_unchanged(view):
 def test_redraws_when_color_changes(view):
     msgs = [msg(1)]
     view.show(msgs, {"10.0.0.1:5000": RED})
-    assert view.show(msgs, {"10.0.0.1:5000": "#00FF00"}) is True
+    assert view.show(msgs, {"10.0.0.1:5000": "#56D364"}) is True
+
+
+def test_redraws_when_nickname_changes(view):
+    msgs = [msg(1)]
+    view.show(msgs, {}, {"10.0.0.1:5000": "Old"})
+    assert view.show(msgs, {}, {"10.0.0.1:5000": "New"}) is True
 
 
 def test_outgoing_white_bold_incoming_colored(view):
@@ -48,7 +56,7 @@ def test_ip_color_fallback_and_white(view):
     view.show([msg(1, "fallback", port=6000), msg(2, "plain", ip="9.9.9.9")],
               {"10.0.0.1:5000": RED})
     assert RED in tags_at(view, "fallback")
-    assert "#FFFFFF" in tags_at(view, "plain")
+    assert view.palette.fg in tags_at(view, "plain")
 
 
 def test_failed_suffix(view):
@@ -109,3 +117,51 @@ def test_scrollbar_release_near_top_raises_limit(tk_root):
     assert v.limit == 100
     v.scrollbar.event_generate("<ButtonRelease-1>")
     assert v.limit == 500 and calls == [1]
+
+
+def line(view, n=1):
+    return view.text.get(f"{n}.0", f"{n}.end")
+
+
+def test_nickname_replaces_ip_and_no_timestamp(view):
+    view.show([msg(1, "hello"), msg(2, "yo", "out"), msg(3, "other", ip="9.9.9.9")], {},
+              {"10.0.0.1:5000": "77something"})
+    assert line(view, 1) == "77something: hello"
+    assert line(view, 2) == "→ 77something: yo"
+    assert line(view, 3) == "9.9.9.9: other"  # no connection: the IP
+
+
+def test_nickname_ip_fallback_for_other_ports(view):
+    view.show([msg(1, "from ephemeral port", port=51000)], {}, {"10.0.0.1:5000": "Bob"})
+    assert line(view) == "Bob: from ephemeral port"
+
+
+def test_hover_name_shows_timestamp_and_ip(view):
+    view.show([msg(7, "hello")], {}, {"10.0.0.1:5000": "Bob"})
+    x, y, _w, h = view.text.bbox("1.1")
+    view.text.event_generate("<Motion>", x=x + 1, y=y + h // 2)
+    assert view.tooltip.text == "2026-01-01 00:00:07  ·  10.0.0.1"
+    x, y, _w, h = view.text.bbox("1.7")  # in the message text, past "Bob: "
+    view.text.event_generate("<Motion>", x=x + 1, y=y + h // 2)
+    assert view.tooltip.text is None
+    view.tooltip.hide()
+
+
+def test_multiline_message_click_still_finds_sender(tk_root):
+    got = []
+    v = LogView(tk_root, got.append)
+    v.pack()
+    v.show([msg(1, "first\nsecond", ip="10.0.0.9")], {})
+    tk_root.update()
+    x, y, _w, h = v.text.bbox("2.2")
+    v.text.event_generate("<Button-1>", x=x + 1, y=y + h // 2)
+    assert got == ["10.0.0.9"]
+
+
+def test_font_size_and_light_palette(view):
+    view.set_font_size(16)
+    assert view.font.cget("size") == 16
+    view.set_palette(Palette(bg="#FFFFFF", fg="#000000"))
+    view.show([msg(1, "lemon")], {"10.0.0.1:5000": "#FFF27A"})
+    ink = next(t for t in tags_at(view, "lemon") if t.startswith("#"))
+    assert ink != "#FFF27A" and contrast_ratio(ink, "#FFFFFF") >= 4.5

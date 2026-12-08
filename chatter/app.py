@@ -2,26 +2,27 @@
 import sqlite3
 import sys
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 import ttkbootstrap as tb
 
-from chatter.config import APP_TITLE, DEFAULT_PORT, WHITE
+from chatter.config import APP_TITLE, DEFAULT_PORT
 from chatter.connect_help import ConnectHelpDialog, local_ips
 from chatter.connection_form import ConnectionForm
 from chatter.connection_list import ConnectionList
 from chatter.connections import Connections
 from chatter.dialogs import Dialogs
 from chatter.firewall_help import FirewallHelpDialog, parse_port
-from chatter.help_menu import install_help_menu
 from chatter.lock_screen import LockScreen
 from chatter.lock_settings import LockSettingsDialog
 from chatter.log_view import LogView
+from chatter.menus import SettingsMenu, command_menu, install_menubar
 from chatter.messaging import MessageEvents
 from chatter.network import ChatServer
 from chatter.server_panel import ServerPanel
 from chatter.sound import Sounds
 from chatter.storage import ChatStore, Message
+from chatter.theme import Preferences, apply_theme, current_palette
 from chatter.title_flasher import TitleFlasher
 from chatter.widgets import MessageInput
 
@@ -48,13 +49,18 @@ class ChatApp:
         self.server = ChatServer(self.events.received, self.events.server_error)
         self.flasher = TitleFlasher(root, APP_TITLE)
         self.dialogs = Dialogs()
+        self.prefs = Preferences(store)
+        self.target: str | None = None  # "ip:port" that Send goes to
         self.connections = Connections(
-            store, on_deleted=lambda: self.select_log_filter(self.connection_list.selected()),
-            on_recolored=self._on_connection_recolored, is_locked=lambda: self.lock.is_locked)
+            store, on_added=self._on_connection_added, on_deleted=self._on_connection_deleted,
+            on_changed=self._on_connection_changed, is_locked=lambda: self.lock.is_locked)
         self.connections.repair_colors()
+        apply_theme(self.prefs.theme)  # before any widget exists
         self._build()
         self.connections.attach(self.connection_list, self.connection_form)
         self.connections.reload()
+        self.set_log_font_size(self.prefs.log_font_size)
+        self.set_list_font_size(self.prefs.list_font_size)
         self.select_log_filter(None)
         self._drain_job = root.after(DRAIN_MS, self._drain_events)
         self._poll_job = root.after(POLL_MS, self._poll)  # the only poll loop (F5)
@@ -69,7 +75,7 @@ class ChatApp:
         # Two columns sharing rows, so both sides line up:
         #   row 0: "Connections" heading | "Logs for: ..." + log controls
         #   row 1: connection list       | log + message input
-        #   row 2: "Your Server" group   | "Their Connection" group
+        #   row 2: "Your Server" group   | "Their Connection" group (one row each)
         frame = self.main_frame = ttk.Frame(root)
         frame.grid(row=0, column=0, sticky="nsew")
         root.grid_rowconfigure(0, weight=1)
@@ -82,20 +88,25 @@ class ChatApp:
         self._build_connection_group(frame)
         # Unlocked until main() calls lock.start(); locking closes any open dialog.
         self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all)
-        self.menubar = install_help_menu(root, [("How to Connect…", self.open_connect_help),
-                                                ("Windows Firewall Setup…", self.open_firewall_help)])
+        self.menubar = install_menubar(root, [
+            ("Settings", self._make_settings_menu),
+            ("Help", lambda bar: command_menu(bar, [("How to Connect…", self.open_connect_help),
+                                                    ("Windows Firewall Setup…", self.open_firewall_help)])),
+        ])
         self._bind_keys()
 
     def _build_connections_panel(self, frame: ttk.Frame) -> None:
         ttk.Label(frame, text="Connections", font=HEADING_FONT).grid(
             row=0, column=0, padx=(10, 5), pady=(10, 5), sticky="w")
-        self.connection_list = ConnectionList(frame, self.select_log_filter, self.set_connection_color)
+        self.connection_list = ConnectionList(frame, self.select_log_filter, self.set_connection_color,
+                                              on_rename=self.rename_connection,
+                                              on_delete=self.delete_connection)
         self.connection_list.grid(row=1, column=0, padx=(10, 5), sticky="nsew")
 
     def _build_log_panel(self, frame: ttk.Frame) -> None:
         header = ttk.Frame(frame)
         header.grid(row=0, column=1, padx=(5, 10), pady=(10, 5), sticky="ew")
-        header.lower(self.connection_list)  # v1.1.0 Tab order: Delete Logs, Freeze, then the list
+        header.lower(self.connection_list)  # Tab order: Delete Logs, Freeze, Lock, then the list
         self.log_heading = ttk.Label(header, text="Logs for: All Messages", font=HEADING_FONT)
         self.log_heading.pack(side="left", padx=(0, 15))
         ttk.Button(header, text="Delete Logs", command=self.delete_logs).pack(side="left", padx=5)
@@ -103,7 +114,6 @@ class ChatApp:
         self._freeze_trace = self.freeze.trace_add("write", self._on_freeze_changed)
         ttk.Checkbutton(header, text="Freeze", variable=self.freeze).pack(side="left", padx=5)
         ttk.Button(header, text="Lock", command=lambda: self.lock.lock()).pack(side="left", padx=5)
-        ttk.Button(header, text="Lock Settings…", command=self.open_lock_settings).pack(side="left", padx=5)
 
         body = ttk.Frame(frame)
         body.grid(row=1, column=1, padx=(5, 10), sticky="nsew")
@@ -120,9 +130,16 @@ class ChatApp:
 
     def _build_connection_group(self, frame: ttk.Frame) -> None:
         self.connection_form = ConnectionForm(frame, self.connections.next_free_color(),
-                                              self.add_connection, self.delete_selected_connection)
+                                              self.add_connection)
         self.connection_form.grid(row=2, column=1, padx=(5, 10), pady=10, sticky="nsew")
-        self.dropdown = self.connection_form.dropdown
+
+    def _make_settings_menu(self, menubar: tk.Menu) -> SettingsMenu:
+        self.settings_menu = SettingsMenu(
+            menubar, theme=self.prefs.theme, log_font_size=self.prefs.log_font_size,
+            list_font_size=self.prefs.list_font_size, on_lock_settings=self.open_lock_settings,
+            on_theme=self.set_theme, on_log_font_size=self.set_log_font_size,
+            on_list_font_size=self.set_list_font_size)
+        return self.settings_menu
 
     def _bind_keys(self) -> None:
         # Enter sends from anywhere in the window (the New IP / Port fields
@@ -136,6 +153,26 @@ class ChatApp:
     def _on_enter(self, _event: tk.Event | None = None) -> None:
         if not self.lock.is_locked:  # never send the hidden draft from the lock screen
             self.message_input.submit()
+
+    # Settings (saved as soon as they change)
+    def set_theme(self, name: str) -> None:
+        self.prefs.theme = name
+        apply_theme(name)
+        palette = current_palette()
+        self.server_panel.restyle()
+        for widget in (self.log_view, self.connection_list, self.message_input, self.connection_form):
+            widget.set_palette(palette)
+        self._update_heading()
+        self._update_recipient()
+        self.refresh()
+
+    def set_log_font_size(self, size: int) -> None:
+        self.prefs.log_font_size = size
+        self.log_view.set_font_size(size)
+
+    def set_list_font_size(self, size: int) -> None:
+        self.prefs.list_font_size = size
+        self.connection_list.set_font_size(size)
 
     # Dialogs
     def open_lock_settings(self) -> LockSettingsDialog:
@@ -154,14 +191,28 @@ class ChatApp:
 
     # Sending and receiving
     def send(self, text: str) -> bool:
-        """Send `text` to the Send To connection on a worker thread (F9).
-        Returns False, so the input keeps the text, when no recipient is chosen."""
-        target = self.dropdown.selected()
-        if target is None:
-            messagebox.showerror("Error", "Choose who to send to under \"Their Connection\" first.")
+        """Send `text` to the recipient (shown as "To: ..." under the message box)
+        on a worker thread (F9). Returns False, so the input keeps the text, when
+        there is no recipient."""
+        if self.target is None:
+            messagebox.showerror("Error", "Select who to send to in the Connections list first.")
             return False
-        self.events.send(*target, text)
+        ip, port = self.target.split(":")
+        self.events.send(ip, int(port), text)
         return True
+
+    def set_target(self, key: str | None) -> None:
+        """Make `key` ("ip:port", or None for nobody) the recipient."""
+        self.target = key
+        self._update_recipient()
+
+    def _update_recipient(self) -> None:
+        key = self.target
+        if key is None:
+            self.message_input.set_recipient(None)
+        else:
+            self.message_input.set_recipient(self.connections.name_for(key),
+                                             self.store.connection_colors().get(key))
 
     def _drain_events(self) -> None:
         try:
@@ -217,28 +268,41 @@ class ChatApp:
         self.server_panel.toggle()
 
     # Connections (the flows live in chatter.connections)
-    def add_connection(self, ip: str, port_text: str, color: str) -> None:
-        self.connections.add(ip, port_text, color)
+    def add_connection(self, ip: str, port_text: str, nickname: str = "", color: str = "") -> None:
+        self.connections.add(ip, port_text, nickname, color)
 
-    def delete_selected_connection(self) -> None:
-        self.connections.delete_selected()
+    def delete_connection(self, key: str) -> None:
+        self.connections.delete(key)
+
+    def rename_connection(self, key: str) -> None:
+        self.connections.rename(key, lambda prompt, current: simpledialog.askstring(
+            "Rename Connection", prompt, initialvalue=current, parent=self.root))
 
     def set_connection_color(self, key: str, color: str) -> None:
         self.connections.recolor(key, color)
 
-    def _on_connection_recolored(self) -> None:
+    def _on_connection_added(self, key: str) -> None:
+        self.set_target(key)
+
+    def _on_connection_deleted(self, key: str) -> None:
+        if self.target == key:
+            self.set_target(None)
+        self.select_log_filter(self.connection_list.selected())
+
+    def _on_connection_changed(self) -> None:
         self._update_heading()
+        self._update_recipient()
         self.refresh()
 
     # Log
     def select_log_filter(self, key: str | None) -> None:
         """Show the logs for `key` ("ip:port"), or all messages for None,
-        and point Send To at the connection."""
+        and make the connection the recipient (None keeps the recipient)."""
         self.connection_list.select(key)
         key = self.connection_list.selected()
         self._update_heading()
         if key:
-            self.dropdown.variable.set(key)
+            self.set_target(key)
         self.log_view.limit = 100  # a new filter starts with the short history
         self.refresh()
 
@@ -247,7 +311,7 @@ class ChatApp:
         key = self.connection_list.selected()
         ip = key.split(":")[0] if key else None
         self.log_view.show(self.store.messages(ip, limit=self.log_view.limit),
-                           self.store.connection_colors())
+                           self.store.connection_colors(), self.store.connection_names())
 
     def delete_logs(self) -> None:
         key = self.connection_list.selected()
@@ -255,25 +319,32 @@ class ChatApp:
             messagebox.showerror("Error", "Select a connection in the list to delete its logs.")
             return
         ip = key.split(":")[0]
-        if (not messagebox.askyesno("Confirm Delete", f"Are you sure you want to delete all logs for {ip}?")
+        name = self.connections.name_for(key)
+        label = ip if name == key else f"{name} ({ip})"
+        question = f"Are you sure you want to delete all logs for {label}?"
+        if (not messagebox.askyesno("Confirm Delete", question)
                 or self.lock.is_locked):  # the idle lock fired while the dialog was open
             return
         self.store.delete_messages_for_ip(ip)  # every port for this IP
         self.log_view.clear()
         self.log_heading.config(text="Logs for: None")
-        messagebox.showinfo("Logs Deleted", f"All logs for {ip} have been deleted.")
+        messagebox.showinfo("Logs Deleted", f"All logs for {label} have been deleted.")
 
     def _update_heading(self) -> None:
-        """'Logs for: ...' in the connection's color (white for all messages)."""
+        """'Logs for: <name>' in the connection's color (theme text color for all messages)."""
         key = self.connection_list.selected()
-        color = self.store.connection_colors().get(key, WHITE) if key else WHITE
-        self.log_heading.config(text=f"Logs for: {key or 'All Messages'}", foreground=color)
+        if key is None:
+            self.log_heading.config(text="Logs for: All Messages", foreground="")
+            return
+        color = self.store.connection_colors().get(key)
+        self.log_heading.config(text=f"Logs for: {self.connections.name_for(key)}",
+                                foreground=current_palette().ink(color))
 
     def _on_log_ip_click(self, ip: str) -> None:
-        """Clicking a log line points Send To at that IP and focuses the message box."""
+        """Clicking a log line makes that IP's connection the recipient and focuses the message box."""
         key = self.store.key_for_ip(ip) if ip else None
         if key:
-            self.dropdown.variable.set(key)
+            self.set_target(key)
         self.message_input.focus()
 
     # Shutdown

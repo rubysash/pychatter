@@ -12,10 +12,16 @@ class Connection:
     ip: str
     port: int
     color: str
+    nickname: str = ""
 
     @property
     def key(self) -> str:
         return f"{self.ip}:{self.port}"
+
+    @property
+    def name(self) -> str:
+        """What the UI shows: the nickname, or "ip:port" when there is none."""
+        return self.nickname or self.key
 
 
 @dataclass(frozen=True)
@@ -35,6 +41,7 @@ CREATE TABLE IF NOT EXISTS connections (
     ip TEXT,
     port INTEGER,
     color TEXT,
+    nickname TEXT,
     UNIQUE(ip, port)
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -79,6 +86,8 @@ class ChatStore:
     def init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            if "nickname" not in [r[1] for r in conn.execute("PRAGMA table_info(connections)")]:
+                conn.execute("ALTER TABLE connections ADD COLUMN nickname TEXT")  # v1.5.0
             columns = [r[1] for r in conn.execute("PRAGMA table_info(messages)")]
             if "direction" not in columns:
                 # v1.1.0 database: add the column, then apply the old
@@ -95,19 +104,31 @@ class ChatStore:
     # Connections
     def connections(self) -> list[Connection]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT ip, port, color FROM connections ORDER BY id").fetchall()
-        return [Connection(ip, int(port), color) for ip, port, color in rows]
+            rows = conn.execute(
+                "SELECT ip, port, color, nickname FROM connections ORDER BY id").fetchall()
+        return [Connection(ip, int(port), color, nickname or "") for ip, port, color, nickname in rows]
 
     def connection_colors(self) -> dict[str, str]:
         return {c.key: c.color for c in self.connections()}
 
-    def save_connection(self, ip: str, port: int, color: str) -> None:
+    def connection_names(self) -> dict[str, str]:
+        """Nicknames by "ip:port", for connections that have one."""
+        return {c.key: c.nickname for c in self.connections() if c.nickname}
+
+    def save_connection(self, ip: str, port: int, color: str, nickname: str | None = None) -> None:
+        """Add or update a connection. A nickname of None keeps the saved one."""
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO connections (ip, port, color) VALUES (?, ?, ?) "
-                "ON CONFLICT(ip, port) DO UPDATE SET color = excluded.color",
-                (ip, port, color),
+                "INSERT INTO connections (ip, port, color, nickname) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(ip, port) DO UPDATE SET color = excluded.color, "
+                "nickname = COALESCE(excluded.nickname, nickname)",
+                (ip, port, color, nickname),
             )
+
+    def set_nickname(self, ip: str, port: int, nickname: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE connections SET nickname = ? WHERE ip = ? AND port = ?",
+                         (nickname, ip, port))
 
     def delete_connection(self, ip: str, port: int) -> None:
         with self._connect() as conn:

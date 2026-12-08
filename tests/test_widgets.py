@@ -2,8 +2,8 @@ import tkinter as tk
 
 import pytest
 
-from chatter.storage import Connection
-from chatter.widgets import ColorPicker, ConnectionDropdown, MessageInput
+from chatter.theme import Palette
+from chatter.widgets import NO_RECIPIENT, ColorPicker, MessageInput
 
 
 def _focus(root, widget):
@@ -72,27 +72,6 @@ def test_up_down_navigate_history(tk_root):
     assert mi.text == ""
 
 
-def test_dropdown_selected_and_color(tk_root):
-    d = ConnectionDropdown(tk_root)
-    d.set_connections([Connection("1.2.3.4", 6443, "#79C0FF")])
-    assert d.selected() is None
-    d.variable.set("1.2.3.4:6443")
-    assert d.selected() == ("1.2.3.4", 6443)
-    assert d.cget("fg") == "#79C0FF"
-
-
-def test_dropdown_resets_when_selection_deleted(tk_root):
-    d = ConnectionDropdown(tk_root)
-    d.set_connections([Connection("1.2.3.4", 6443, "#79C0FF")])
-    d.variable.set("1.2.3.4:6443")
-    d.set_connections([Connection("1.2.3.4", 6443, "#FF7B72")])
-    assert d.variable.get() == "1.2.3.4:6443"
-    assert d.cget("fg") == "#FF7B72"
-    d.set_connections([])
-    assert d.variable.get() == "Select Connection"
-    assert d.selected() is None
-
-
 def test_color_picker_shows_name_in_color(tk_root):
     var = tk.StringVar(tk_root, value="#79C0FF")
     p = ColorPicker(tk_root, var)
@@ -109,3 +88,21 @@ def test_refused_send_keeps_text_and_history(tk_root):
     mi.submit()
     assert mi.text == "keep me"
     assert len(mi._history) == 0
+
+
+def test_color_picker_on_light_palette_darkens_text(tk_root):
+    var = tk.StringVar(tk_root, value="#FFF27A")  # Lemon: unreadable on white as is
+    p = ColorPicker(tk_root, var)
+    p.set_palette(Palette(bg="#FFFFFF", fg="#000000"))
+    assert p.cget("text") == "■ Lemon"
+    assert p.cget("fg") != "#FFF27A"
+
+
+def test_recipient_label(tk_root):
+    mi = MessageInput(tk_root, lambda text: True)
+    assert mi.recipient_label.cget("text") == NO_RECIPIENT
+    mi.set_recipient("77something", "#79C0FF")
+    assert mi.recipient_label.cget("text") == "To: 77something"
+    assert str(mi.recipient_label.cget("foreground")) == "#79C0FF"
+    mi.set_recipient(None)
+    assert mi.recipient_label.cget("text") == NO_RECIPIENT

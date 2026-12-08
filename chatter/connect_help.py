@@ -4,7 +4,7 @@ import socket
 import tkinter as tk
 from tkinter import ttk
 
-from chatter.config import LOG_BG, WHITE
+from chatter.theme import current_palette
 
 
 def local_ips() -> list[str]:
@@ -23,7 +23,7 @@ def connect_steps(port: int, ips: list[str]) -> str:
         f"        <your IP>:{port}   (find your IP with the ipconfig command)")
     return (
         "1. Start your server\n"
-        "   Under \"Your Server\", set a Listen Port (default 6443) and click Start Server.\n\n"
+        "   Under \"Your Server\", set the Port (default 6443) and click Server.\n\n"
         "2. Tell the other person how to reach you\n"
         "   Send them your IP address and your listen port:\n"
         f"{yours}\n"
@@ -31,11 +31,11 @@ def connect_steps(port: int, ips: list[str]) -> str:
         f"   forward port {port} on your router to this computer.\n\n"
         "3. Add their connection\n"
         "   A connection is their IP plus the port THEY set on their machine (their\n"
-        "   Listen Port, not yours). Ask them for it. Under \"Their Connection\", enter\n"
-        "   New IP and Port, pick a color, and click Add Connection.\n\n"
+        "   server Port, not yours). Ask them for it. Under \"Their Connection\", enter\n"
+        "   their IP and Port, a Nickname if you like, pick a color, and click Add Connection.\n\n"
         "4. Send\n"
-        "   Pick them in \"Send To\" (or click them in the Connections list), type, and\n"
-        "   press Enter.\n\n"
+        "   Click them in the Connections list (or click one of their messages), type,\n"
+        "   and press Enter. \"To:\" under the message box shows who it goes to.\n\n"
         "Messages not arriving? Each of you must allow your own listen port through\n"
         "Windows Firewall: Help > Windows Firewall Setup…"
     )
@@ -52,8 +52,9 @@ class ConnectHelpDialog(tk.Toplevel):
         body = ttk.Frame(self, padding=15)
         body.pack(fill="both", expand=True)
         steps = connect_steps(port, ips)
+        palette = current_palette()
         self.text = tk.Text(body, width=84, height=steps.count("\n") + 2, wrap="none",
-                            bg=LOG_BG, fg=WHITE, highlightthickness=0)
+                            bg=palette.bg, fg=palette.fg, highlightthickness=0)
         self.text.insert("1.0", steps)
         self.text.config(state="disabled")
         self.text.pack(fill="both", expand=True)

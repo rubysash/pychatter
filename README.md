@@ -3,7 +3,8 @@ Python Chat Client so everything not going through big data collection server.
 
 ![PyChatter chat window with a sample conversation](docs/images/chat-window.png)
 
-*Sample conversation, made-up names and addresses. Each connection speaks in its own color; your own messages are white.*
+*Sample conversation, made-up names and addresses. Each connection shows its nickname in its own color;
+your own messages are bold and start with →. Hovering a name shows when the message was sent and from which IP.*
 
 ## etc
 
@@ -15,9 +16,10 @@ Python Chat Client so everything not going through big data collection server.
 
 - `pychatter.py` - entry point (`main()`)
 - `chatter/` - the app package: `app.py` (ChatApp), `storage.py` (SQLite), `network.py` (TCP transport),
-  `messaging.py`, `sound.py`, `connections.py` (add/delete/recolor connections), the lock screen
-  (`auth.py`, `lock_screen.py`, `lock_settings.py`), plus the UI pieces (`log_view.py`, `connection_list.py`,
-  `connection_form.py`, `server_panel.py`, `widgets.py`, ...)
+  `messaging.py`, `sound.py`, `connections.py` (add/delete/rename/recolor connections), `theme.py`
+  (themes, font sizes, saved preferences), the lock screen (`auth.py`, `lock_screen.py`, `lock_settings.py`),
+  plus the UI pieces (`log_view.py`, `connection_list.py`, `connection_form.py`, `server_panel.py`,
+  `menus.py`, `widgets.py`, ...)
 - `tests/` - pytest suite
 - `tools/` - standalone helper scripts (wav generator, DB dumper, ...), not used by the app
   (`db_manager.py` is experimental). Run them from the repo root, e.g. `python tools/make_wavs.py`;
@@ -31,7 +33,7 @@ The window can be locked behind a password so people walking past can't read you
   typed twice) before any chat content is shown. There's no skip.
 - **When it locks:** at startup; when you click **Lock** (next to Freeze) or press **Ctrl+L**; and after
   5 minutes without keyboard or mouse activity in the window.
-- **Lock Settings…** (next to Lock): change the password (current, new, confirm) and the idle time in
+- **Settings > Lock Settings…**: change the password (current, new, confirm) and the idle time in
   minutes (0-120; 0 turns the idle lock off). Leave the password fields empty to change only the idle time.
 - **Wrong password:** "Incorrect password." and the field is disabled for 1, 2, 4, 8, 16 seconds, then
   30 seconds for every failure after that. Nothing is ever locked out or wiped.
@@ -57,6 +59,39 @@ lock has come up does nothing.
 ```
 
 The next launch asks you to create a new password. Your messages and connections are kept.
+
+## Connections
+
+- **Add** one under "Their Connection": IP, Port, an optional **Nickname**, a color, then **Add Connection**
+  (or Enter in any of the fields). Adding an existing IP:port again updates its color, and its nickname
+  if you typed one.
+- The Connections list, the "Logs for:" heading and the log show the nickname instead of the IP (no
+  nickname: the list shows `ip:port`, the log the IP). Hover a name in the log for the timestamp and IP.
+- **Search** box above the list: start typing (e.g. `77`) and after a second only the connections whose
+  name contains it are left (`77something`, `1977Mustang`). Case doesn't matter; Escape clears it.
+- **Right-click** a connection for **Rename…**, **Color** and **Delete Connection…** (its messages are kept).
+- **Who you send to** is shown as "To: name" under the message box: the connection you clicked in the
+  list, or the sender of a message you clicked in the log. Showing all messages keeps the last one.
+
+## Settings menu
+
+- **Lock Settings…** (see Lock screen).
+- **Theme**: four dark (Darkly, the default, Superhero, Cyborg, Solar) and four light themes (Flatly,
+  Litera, Cosmo, Yeti). Connection colors are darkened on light themes so they stay readable (WCAG AA).
+- **Log Font Size** and **Connections Font Size** (8-20).
+
+Your choices are saved in `chat_app.db` as soon as you pick them.
+
+## Changes in 1.5.0
+
+- Connection nicknames (new `nickname` column; older databases are upgraded on startup), a search box
+  over the Connections list, and a right-click menu with Rename / Color / Delete.
+- The "Send To" dropdown and Delete Connection button are gone: you send to the selected connection
+  (shown as "To: ..." under the message box) and delete from the right-click menu.
+- Log lines show the nickname without the timestamp; hover the name to see it.
+- New Settings menu: Lock Settings (moved from the button), themes, log and connections font sizes.
+- "Your Server" and "Their Connection" are one row each: Port + **Server**, and IP / Port / Nickname /
+  Color + **Add Connection**.
 
 ## Changes in 1.3.0
 
@@ -90,13 +125,13 @@ python -m ruff check .
 
 In the app, **Help > How to Connect…** walks through it. In short:
 
-1. Start your server ("Your Server" > Listen Port, then **Start Server**).
+1. Start your server ("Your Server" > Port, then **Server**; it reads **Server On** while running).
 2. Tell the other person your IP and your listen port, e.g. `192.168.1.20:6443`
    (the dialog shows yours and has **Copy My IP:Port**).
-3. Add *their* connection: their IP plus the port **they** set as their Listen Port
-   on their machine - not yours.
-4. Pick them in **Send To** and send. If nothing arrives, each of you allows your own
-   listen port through the firewall (below).
+3. Add *their* connection: their IP plus the server port **they** set on their machine -
+   not yours - and a nickname if you like.
+4. Click them in the Connections list and send. If nothing arrives, each of you allows your
+   own server port through the firewall (below).
 
 ## Windows Firewall
 
@@ -104,7 +139,7 @@ In the app, **Help > Windows Firewall Setup…** builds these commands for you: 
 other computer's IP (your listen port is filled in) and use **Copy Allow Command** /
 **Copy Remove Command**, then paste into an elevated Command Prompt or PowerShell.
 
-Your server listens on TCP port 6443 by default ("Your Server" > Listen Port). To let a
+Your server listens on TCP port 6443 by default ("Your Server" > Port). To let a
 specific machine reach it, add an inbound allow rule from an **elevated** (Run as
 administrator) Command Prompt or PowerShell. This example only allows `192.168.1.100`:
 

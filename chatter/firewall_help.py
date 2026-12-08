@@ -5,8 +5,9 @@ import re
 import tkinter as tk
 from tkinter import ttk
 
-from chatter.config import HINT_FONT, LOG_BG, WHITE
+from chatter.config import HINT_FONT
 from chatter.lock_screen import ERROR_FG
+from chatter.theme import current_palette
 
 DEFAULT_REMOTE = "192.168.1.100"
 # IPv4/IPv6 addresses, CIDR ranges, comma lists and netsh keywords such as
@@ -50,10 +51,11 @@ class FirewallHelpDialog(tk.Toplevel):
             row=0, column=0, columnspan=4, sticky="w")
         self.remote_entry = self._field(body, 1, 0, "Their IP:", DEFAULT_REMOTE, 22)
         self.port_entry = self._field(body, 1, 2, "Your listen port:", str(port), 8)
-        self.output = tk.Text(body, height=5, width=90, wrap="word", bg=LOG_BG, fg=WHITE,
+        palette = current_palette()
+        self.output = tk.Text(body, height=5, width=90, wrap="word", bg=palette.bg, fg=palette.fg,
                               highlightthickness=0)
         self.output.grid(row=2, column=0, columnspan=4, pady=(10, 4), sticky="ew")
-        self.error_label = tk.Label(body, text="", fg=ERROR_FG, bg=LOG_BG, font=HINT_FONT)
+        self.error_label = ttk.Label(body, text="", foreground=ERROR_FG, font=HINT_FONT)
         self.error_label.grid(row=3, column=0, columnspan=4, sticky="w")
         buttons = ttk.Frame(body)
         buttons.grid(row=4, column=0, columnspan=4, pady=(8, 0), sticky="e")

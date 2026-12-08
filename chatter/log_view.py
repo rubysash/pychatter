@@ -3,20 +3,26 @@ import re
 import tkinter as tk
 import webbrowser
 from collections.abc import Callable
+from tkinter import font as tkfont
 from tkinter import ttk
 
 from chatter.colors import is_valid_hex
-from chatter.config import CONNECTION_COLORS, LOG_BG, WHITE
+from chatter.config import CONNECTION_COLORS
 from chatter.storage import Message
+from chatter.theme import DEFAULT_FONT_SIZE, Palette, current_palette
+from chatter.tooltip import Tooltip
 
 _URL_RE = re.compile(r"http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+")
-_IP_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3})")
-_NOTICE_COLOR = "#ADB5BD"
+_MSG_TAG = re.compile(r"msg(\d+)")
 _NEAR_TOP = 0.1
 _EXPANDED_LIMIT = 500
 
 
 class LogView(ttk.Frame):
+    """Each line reads "name: text" (outgoing: "→ name: text"), where name is the
+    connection's nickname, else the IP. Hovering a name shows the message's
+    timestamp and IP. Clicking a message calls `on_ip_click(ip)`."""
+
     def __init__(self, parent, on_ip_click: Callable[[str], None],
                  on_need_more: Callable[[], None] | None = None):
         super().__init__(parent)
@@ -24,8 +30,15 @@ class LogView(ttk.Frame):
         self._on_need_more = on_need_more
         self.limit = 100
         self._last_key = None
+        self._messages: list[Message] = []
+        self.palette = current_palette()
+        self.font = tkfont.Font(self, **tkfont.nametofont("TkDefaultFont").actual())
+        self.font.configure(size=DEFAULT_FONT_SIZE)
+        self._bold = tkfont.Font(self, **self.font.actual())
+        self._bold.configure(weight="bold")
+        self.tooltip = Tooltip(self)
 
-        self.text = tk.Text(self, wrap="word", state="disabled", bg=LOG_BG, fg=WHITE,
+        self.text = tk.Text(self, wrap="word", state="disabled", font=self.font,
                             highlightthickness=0, cursor="arrow")
         self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text["yscrollcommand"] = self.scrollbar.set
@@ -34,33 +47,62 @@ class LogView(ttk.Frame):
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        self.text.tag_configure("own", foreground=WHITE, font="TkDefaultFont 10 bold")
-        self.text.tag_configure("notice", foreground=_NOTICE_COLOR)
-        self.text.tag_configure("hyperlink", font="TkDefaultFont 10 bold", underline=1)
+        self.text.tag_configure("own", font=self._bold)
+        self.text.tag_configure("hyperlink", font=self._bold, underline=1)
+        self.set_palette(self.palette)
         self.text.bind("<Button-1>", self._on_click)
+        self.text.bind("<Motion>", self._on_motion)
+        self.text.bind("<Leave>", lambda e: self.tooltip.hide())
         self.scrollbar.bind("<ButtonRelease-1>", self._on_scrollbar_release)
 
-    def show(self, messages: list[Message], colors: dict[str, str]) -> bool:
-        """Redraw if the messages or colors changed. Returns True when it redrew."""
-        key = (tuple(m.id for m in messages), tuple(sorted(colors.items())))
+    def set_palette(self, palette: Palette) -> None:
+        """Recolor for a new theme; the next show() redraws."""
+        self.palette = palette
+        self.text.configure(bg=palette.bg, fg=palette.fg, selectbackground=palette.select_bg)
+        self.text.tag_configure("own", foreground=palette.fg)
+        self.text.tag_configure("notice", foreground=palette.muted)
+        self._last_key = None
+
+    def set_font_size(self, size: int) -> None:
+        self.font.configure(size=size)
+        self._bold.configure(size=size)
+
+    def show(self, messages: list[Message], colors: dict[str, str],
+             names: dict[str, str] | None = None) -> bool:
+        """Redraw if the messages, colors or nicknames changed. Returns True when it redrew.
+        `colors` and `names` are keyed by "ip:port"; a message whose port matches
+        no connection uses the first connection with its IP."""
+        names = names or {}
+        key = (tuple(m.id for m in messages), tuple(sorted(colors.items())), tuple(sorted(names.items())))
         if key == self._last_key:
             return False
         self._last_key = key
+        self.tooltip.hide()
 
         self.text.update_idletasks()  # settle layout so yview() is current
         at_bottom = self.text.yview()[1] == 1.0
         top = self.text.yview()[0]
-        ip_colors = {k.split(":")[0]: c for k, c in colors.items()}
+        ip_colors = _by_ip(colors)
+        ip_names = _by_ip(names)
 
         self.text["state"] = "normal"
         self.text.delete("1.0", "end")
-        for m in messages:
-            color = colors.get(f"{m.ip}:{m.port}") or ip_colors.get(m.ip)
-            resolved = color if is_valid_hex(color) else CONNECTION_COLORS.get(color, WHITE)
-            self.text.tag_configure(resolved, foreground=resolved)
-            self.text.insert("end", f"{m.timestamp} {m.ip}: ", resolved)
+        for tag in self.text.tag_names():
+            if _MSG_TAG.fullmatch(tag):
+                self.text.tag_delete(tag)
+        self._messages = list(messages)
+        for i, m in enumerate(messages):
+            conn = f"{m.ip}:{m.port}"
+            color = colors.get(conn) or ip_colors.get(m.ip)
+            ink = self.palette.ink(color if is_valid_hex(color) else CONNECTION_COLORS.get(color))
+            self.text.tag_configure(ink, foreground=ink)
+            name = names.get(conn) or ip_names.get(m.ip) or m.ip
+            arrow = "→ " if m.direction == "out" else ""
+            msg_tag = f"msg{i}"
+            self.text.insert("end", f"{arrow}{name}", (ink, "name", msg_tag), ": ", (ink, msg_tag))
             suffix = " (FAILED)" if m.status == "failure" else ""
-            self.text.insert("end", f"{m.text}{suffix}\n", "own" if m.direction == "out" else resolved)
+            body = "own" if m.direction == "out" else ink
+            self.text.insert("end", f"{m.text}{suffix}", (body, msg_tag), "\n", ())
         self._tag_links()
         self.text["state"] = "disabled"
 
@@ -89,18 +131,43 @@ class LogView(ttk.Frame):
         for m in _URL_RE.finditer(content):
             self.text.tag_add("hyperlink", f"1.0+{m.start()}c", f"1.0+{m.end()}c")
 
+    def message_at(self, x: int, y: int) -> tuple[Message | None, tuple[str, ...]]:
+        """The message drawn at widget point (x, y), and the tags there."""
+        tags = self.text.tag_names(self.text.index(f"@{x},{y}"))
+        for tag in tags:
+            if (match := _MSG_TAG.fullmatch(tag)) and int(match.group(1)) < len(self._messages):
+                return self._messages[int(match.group(1))], tags
+        return None, tags
+
     def _on_click(self, event) -> None:
         index = self.text.index(f"@{event.x},{event.y}")
-        line = self.text.get(f"{index} linestart", f"{index} lineend")
         if "hyperlink" in self.text.tag_names(index):
+            line = self.text.get(f"{index} linestart", f"{index} lineend")
             for m in _URL_RE.finditer(line):
                 webbrowser.open(m.group(0))
                 return
-        ip = _IP_RE.search(line)
-        self._on_ip_click(ip.group(1) if ip else "")
+        message, _tags = self.message_at(event.x, event.y)
+        self._on_ip_click(message.ip if message else "")
+
+    def _on_motion(self, event) -> None:
+        message, tags = self.message_at(event.x, event.y)
+        if message is None or "name" not in tags:
+            self.tooltip.hide()
+            return
+        text = f"{message.timestamp}  ·  {message.ip}"
+        if self.tooltip.text != text:
+            self.tooltip.show(text, event.x_root, event.y_root)
 
     def _on_scrollbar_release(self, _event) -> None:
         if self.text.yview()[0] < _NEAR_TOP:
             self.limit = _EXPANDED_LIMIT
             if self._on_need_more:
                 self._on_need_more()
+
+
+def _by_ip(by_key: dict[str, str]) -> dict[str, str]:
+    """The first value for each IP of a dict keyed by "ip:port"."""
+    result: dict[str, str] = {}
+    for key, value in by_key.items():
+        result.setdefault(key.split(":")[0], value)
+    return result

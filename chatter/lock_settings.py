@@ -2,7 +2,7 @@
 import tkinter as tk
 from tkinter import ttk
 
-from chatter.config import HINT_FONT, LOG_BG
+from chatter.config import HINT_FONT
 from chatter.lock_screen import ERROR_FG, LockScreen
 
 MAX_IDLE_SETTING = 120
@@ -35,7 +35,7 @@ class LockSettingsDialog(tk.Toplevel):
         self.idle_spinbox.grid(row=4, column=1, pady=4, sticky="w")
         ttk.Label(body, text="0 turns the idle lock off.", font=HINT_FONT).grid(
             row=5, column=0, columnspan=2, sticky="w")
-        self.error_label = tk.Label(body, text="", fg=ERROR_FG, bg=LOG_BG, font=HINT_FONT)
+        self.error_label = ttk.Label(body, text="", foreground=ERROR_FG, font=HINT_FONT)
         self.error_label.grid(row=6, column=0, columnspan=2, pady=(8, 0), sticky="w")
         self.save_button = ttk.Button(body, text="Save", command=self.save)
         self.save_button.grid(row=7, column=1, pady=(10, 0), sticky="e")

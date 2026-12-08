@@ -8,7 +8,7 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from chatter import auth
-from chatter.config import APP_TITLE, HINT_FONT, LOG_BG
+from chatter.config import APP_TITLE, HINT_FONT
 from chatter.storage import ChatStore
 
 ERROR_FG = "#e74c3c"
@@ -278,7 +278,7 @@ class LockScreen:
         self._entry.pack(pady=4)
         self._unlock_btn = ttk.Button(v, text="Unlock", command=self._submit_unlock)
         self._unlock_btn.pack(pady=6)
-        self._error = tk.Label(v, text="", fg=ERROR_FG, bg=LOG_BG, font=HINT_FONT)
+        self._error = ttk.Label(v, text="", foreground=ERROR_FG, font=HINT_FONT)
         self._error.pack()
 
     def _build_create_view(self) -> None:
@@ -292,7 +292,7 @@ class LockScreen:
             e.pack(pady=4)
             self._create_entries.append(e)
         ttk.Button(v, text="Set Password", command=self._submit_create).pack(pady=6)
-        self._create_error = tk.Label(v, text="", fg=ERROR_FG, bg=LOG_BG, font=HINT_FONT)
+        self._create_error = ttk.Label(v, text="", foreground=ERROR_FG, font=HINT_FONT)
         self._create_error.pack()
 
     def _show_view(self, creating: bool) -> None:

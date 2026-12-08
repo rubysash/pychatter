@@ -124,7 +124,7 @@ def test_lock_button_locks(unlocked):
 
 def test_header_order_after_freeze(unlocked):
     texts = [str(w.cget("text")) for w in unlocked.log_heading.master.winfo_children()]
-    assert texts[-3:] == ["Freeze", "Lock", "Lock Settings…"]
+    assert texts[-2:] == ["Freeze", "Lock"]
 
 
 def test_enter_while_locked_does_not_send(make_app, tk_root, monkeypatch):
@@ -142,8 +142,8 @@ def test_enter_while_locked_does_not_send(make_app, tk_root, monkeypatch):
     assert sent == ["draft"]
 
 
-def test_lock_settings_button_opens_one_dialog(unlocked):
-    header_button(unlocked, "Lock Settings…").invoke()
+def test_settings_menu_lock_settings_opens_one_dialog(unlocked):
+    unlocked.settings_menu.invoke("Lock Settings…")
     dialog = unlocked.dialogs.get("lock")
     dialog.withdraw()
     assert dialog.winfo_exists()
@@ -218,16 +218,27 @@ def test_delete_connection_confirmed_after_lock_deletes_nothing(unlocked, dialog
     app = unlocked
     app.store.save_connection("10.0.2.2", 7000, "#FF7B72")
     app.connections.reload()
-    app.dropdown.variable.set("10.0.2.2:7000")
     monkeypatch.setattr(messagebox, "askyesno", lock_then_yes(app))
-    app.delete_selected_connection()
+    app.delete_connection("10.0.2.2:7000")
     assert [c.key for c in app.store.connections()] == ["10.0.2.2:7000"]
     assert infos(dialogs) == []
 
 
+def test_rename_confirmed_after_lock_changes_nothing(unlocked):
+    app = unlocked
+    app.store.save_connection("10.0.2.4", 7000, "#FF7B72", "Old")
+
+    def ask_then_lock(prompt, current):
+        app.lock.lock()  # the idle lock fires while the dialog is open
+        return "New"
+
+    app.connections.rename("10.0.2.4:7000", ask_then_lock)
+    assert app.store.connection_names() == {"10.0.2.4:7000": "Old"}
+
+
 def test_no_success_dialog_while_locked(unlocked, dialogs):
     unlocked.lock.lock()
-    unlocked.add_connection("10.0.2.3", "7000", "#FF7B72")
+    unlocked.add_connection("10.0.2.3", "7000", "", "#FF7B72")
     assert "10.0.2.3:7000" in [c.key for c in unlocked.store.connections()]
     assert infos(dialogs) == []
 

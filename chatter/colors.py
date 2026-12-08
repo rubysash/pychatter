@@ -30,9 +30,30 @@ def is_readable(color: str | None) -> bool:
     return is_valid_hex(color) and contrast_ratio(color) >= WCAG_AA
 
 
-def color_option_label(name: str, hex_color: str) -> str:
-    """Menu label for a palette color, showing its WCAG contrast rating."""
-    ratio = contrast_ratio(hex_color)
+def mix(a: str, b: str, t: float) -> str:
+    """The #RRGGBB color `t` (0..1) of the way from `a` to `b`."""
+    ca = [int(a.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    cb = [int(b.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02X}" for x, y in zip(ca, cb, strict=True))
+
+
+def readable_on(color: str, bg: str, target: float = WCAG_AA) -> str:
+    """`color`, darkened (light bg) or lightened (dark bg) just enough to reach
+    `target` contrast against `bg`. Readable colors come back unchanged."""
+    if contrast_ratio(color, bg) >= target:
+        return color
+    toward = "#000000" if relative_luminance(bg) > 0.18 else "#FFFFFF"
+    for step in range(1, 21):
+        adjusted = mix(color, toward, step / 20)
+        if contrast_ratio(adjusted, bg) >= target:
+            return adjusted
+    return toward
+
+
+def color_option_label(name: str, hex_color: str, bg: str = LOG_BG) -> str:
+    """Menu label for a palette color, showing its WCAG contrast rating on `bg`
+    (after readable_on, which is how the color is drawn there)."""
+    ratio = contrast_ratio(readable_on(hex_color, bg), bg)
     level = "AAA" if ratio >= WCAG_AAA else "AA"
     return f"{name}  ({ratio:.1f}:1 {level})"
 

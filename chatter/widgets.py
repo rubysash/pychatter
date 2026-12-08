@@ -1,14 +1,14 @@
-"""Reusable tk widgets: color picker, connection dropdown, message input."""
+"""Reusable tk widgets: color picker and message input."""
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 
-from chatter.colors import color_name_for, color_option_label, is_valid_hex
-from chatter.config import CONNECTION_COLORS, HINT_FONT, LOG_BG, WHITE
+from chatter.colors import color_name_for, color_option_label
+from chatter.config import CONNECTION_COLORS, HINT_FONT
 from chatter.history import MessageHistory
-from chatter.storage import Connection
+from chatter.theme import Palette, current_palette
 
-PLACEHOLDER = "Select Connection"
+NO_RECIPIENT = "To: (select a connection)"
 
 
 class ColorPicker(tk.Menubutton):
@@ -17,75 +17,39 @@ class ColorPicker(tk.Menubutton):
 
     def __init__(self, parent, variable: tk.StringVar):
         super().__init__(parent, relief="raised", width=12, anchor="w")
+        self.variable = variable
+        self.menu = tk.Menu(self, tearoff=0)
+        self["menu"] = self.menu
+        variable.trace_add("write", self._update)
         # Configure after creation: ttkbootstrap restyles tk widgets in the constructor,
         # which would replace this background with the theme's blue and hurt contrast.
-        self.configure(bg=LOG_BG, activebackground=LOG_BG, highlightthickness=0)
-        self.variable = variable
-        menu = tk.Menu(self, tearoff=0, bg=LOG_BG)
-        self["menu"] = menu
+        self.set_palette(current_palette())
+
+    def set_palette(self, palette: Palette) -> None:
+        """Redraw the button and menu for a theme's background."""
+        self.palette = palette
+        self.configure(bg=palette.bg, activebackground=palette.bg, highlightthickness=0)
+        self.menu.configure(bg=palette.bg)
+        self.menu.delete(0, "end")
         for name, hex_color in CONNECTION_COLORS.items():
-            menu.add_command(
-                label=color_option_label(name, hex_color),
-                foreground=hex_color,
-                activeforeground=hex_color,
-                command=lambda c=hex_color: variable.set(c),
+            ink = palette.ink(hex_color)
+            self.menu.add_command(
+                label=color_option_label(name, hex_color, palette.bg),
+                foreground=ink,
+                activeforeground=ink,
+                command=lambda c=hex_color: self.variable.set(c),
             )
-        variable.trace_add("write", self._update)
         self._update()
 
     def _update(self, *_) -> None:
         hex_color = self.variable.get()
-        self.config(text=f"■ {color_name_for(hex_color)}", fg=hex_color,
-                    activeforeground=hex_color)
-
-
-class ConnectionDropdown(tk.OptionMenu):
-    """Dropdown of saved connections, each drawn in its own color. The text
-    takes on the color of the selected connection."""
-
-    def __init__(self, parent):
-        self.variable = tk.StringVar(parent, value=PLACEHOLDER)
-        super().__init__(parent, self.variable, PLACEHOLDER)
-        self.config(bg=LOG_BG, activebackground=LOG_BG, highlightthickness=0, anchor="w")
-        self["menu"].config(bg=LOG_BG)
-        self["menu"].delete(0, "end")
-        self._colors: dict[str, str] = {}
-        self.variable.trace_add("write", self._recolor)
-        self._recolor()
-
-    def set_connections(self, conns: list[Connection]) -> None:
-        """Rebuild the menu. Keeps the current value if it still exists,
-        otherwise resets to the placeholder."""
-        self._colors = {c.key: c.color for c in conns}
-        menu = self["menu"]
-        menu.delete(0, "end")
-        for c in conns:
-            menu.add_command(
-                label=c.key,
-                command=lambda k=c.key: self.variable.set(k),
-                foreground=c.color if is_valid_hex(c.color) else WHITE,
-            )
-        current = self.variable.get()
-        # Re-set the value so the dropdown re-colors itself.
-        self.variable.set(current if current in self._colors else PLACEHOLDER)
-
-    def selected(self) -> tuple[str, int] | None:
-        """(ip, port) of the selected connection; None for the placeholder."""
-        try:
-            ip, port = self.variable.get().split(":")
-            return ip, int(port)
-        except ValueError:
-            return None
-
-    def _recolor(self, *_) -> None:
-        color = self._colors.get(self.variable.get(), WHITE)
-        if not is_valid_hex(color):
-            color = WHITE
-        self.config(fg=color, activeforeground=color)
+        ink = self.palette.ink(hex_color)
+        self.config(text=f"■ {color_name_for(hex_color)}", fg=ink, activeforeground=ink)
 
 
 class MessageInput(ttk.Frame):
-    """Multiline message box with scrollbar, Send button and key hint.
+    """Multiline message box with scrollbar, Send button, key hint and the
+    name of who the message goes to.
 
     Enter submits, Shift+Enter inserts a newline, Up on the first line and
     Down on the last line walk through previously sent messages."""
@@ -96,9 +60,7 @@ class MessageInput(ttk.Frame):
         self._history = MessageHistory()
         self.grid_columnconfigure(0, weight=1)
 
-        text = tk.Text(self, height=4, wrap="word", undo=True,
-                       bg=LOG_BG, fg=WHITE, insertbackground=WHITE,
-                       highlightthickness=0)
+        text = tk.Text(self, height=4, wrap="word", undo=True, highlightthickness=0)
         scroll = ttk.Scrollbar(self, orient="vertical", command=text.yview)
         text["yscrollcommand"] = scroll.set
         text.grid(row=0, column=0, sticky="ew")
@@ -108,14 +70,28 @@ class MessageInput(ttk.Frame):
         ttk.Button(self, text="Send", command=self.submit).grid(
             row=0, column=2, padx=(8, 0), sticky="ns")
         ttk.Label(self, text="Enter to send  ·  Shift+Enter for a new line",
-                  font=HINT_FONT).grid(row=1, column=0, columnspan=3,
-                                              pady=(2, 0), sticky="w")
+                  font=HINT_FONT).grid(row=1, column=0, pady=(2, 0), sticky="w")
+        self.recipient_label = ttk.Label(self, text=NO_RECIPIENT)
+        self.recipient_label.grid(row=1, column=0, columnspan=3, pady=(2, 0), sticky="e")
+        self.palette = current_palette()
+        self.set_palette(self.palette)
 
         text.bind("<Return>", self._on_enter)  # "break": the window-level Enter won't double-send
         text.bind("<KP_Enter>", self._on_enter)
         text.bind("<Shift-Return>", self._on_shift_enter)
         text.bind("<Up>", self._navigate)
         text.bind("<Down>", self._navigate)
+
+    def set_palette(self, palette: Palette) -> None:
+        self.palette = palette
+        self._text.configure(bg=palette.bg, fg=palette.fg, insertbackground=palette.fg)
+
+    def set_recipient(self, name: str | None, color: str | None = None) -> None:
+        """Show who Send goes to ("To: name" in its color); None for nobody."""
+        if name is None:
+            self.recipient_label.configure(text=NO_RECIPIENT, foreground="")
+        else:
+            self.recipient_label.configure(text=f"To: {name}", foreground=self.palette.ink(color))
 
     @property
     def text(self) -> str:

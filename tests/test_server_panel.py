@@ -49,12 +49,12 @@ def test_start_and_stop(tk_root, real_server, dialogs):
     set_port(panel, "0")
     panel.toggle()
     assert real_server.is_running and panel.port > 0
-    assert panel.button.cget("text") == "Server Running"
+    assert panel.button.cget("text") == "Server On"
     assert str(panel.button.cget("style")) == "ServerRunning.TButton"
     assert notices == [f"Server listening on port {panel.port}..."]
     panel.toggle()
     assert not real_server.is_running and panel.port is None
-    assert panel.button.cget("text") == "Start Server"
+    assert panel.button.cget("text") == "Server"
     assert str(panel.button.cget("style")) == "ServerStopped.TButton"
     assert notices[-1] == "Server stopping..."
     assert errors(dialogs) == []
@@ -88,5 +88,10 @@ def test_bad_ports_show_error_and_stay_stopped(tk_root, real_server, dialogs):
     panel.toggle()  # OverflowError, not a crash
     assert errors(dialogs)[-1][2].startswith("Could not start server on port 70000: ")
     assert not real_server.is_running
-    assert panel.button.cget("text") == "Start Server"
+    assert panel.button.cget("text") == "Server"
     assert notices == []
+
+
+def test_port_and_button_on_one_row(tk_root):
+    panel = make_panel(tk_root, FakeServer(), [])
+    assert {int(w.grid_info()["row"]) for w in panel.winfo_children()} == {0}
