@@ -2,7 +2,7 @@
 from collections.abc import Callable
 from tkinter import messagebox, ttk
 
-from chatter.config import DEFAULT_PORT, UI_COLORS
+from chatter.config import DEFAULT_PORT, UI_COLORS, WHITE
 from chatter.network import ChatServer
 
 
@@ -17,8 +17,8 @@ class ServerPanel(ttk.Labelframe):
         self._on_notice = on_notice
         self.port: int | None = None
         style = ttk.Style()
-        style.configure("ServerStopped.TButton", background=UI_COLORS["server_stopped"], foreground="#FFFFFF")
-        style.configure("ServerRunning.TButton", background=UI_COLORS["server_running"], foreground="#FFFFFF")
+        style.configure("ServerStopped.TButton", background=UI_COLORS["server_stopped"], foreground=WHITE)
+        style.configure("ServerRunning.TButton", background=UI_COLORS["server_running"], foreground=WHITE)
 
         ttk.Label(self, text="Listen Port:").grid(row=0, column=0, padx=(0, 5), pady=5, sticky="w")
         self.port_entry = ttk.Entry(self, width=10)

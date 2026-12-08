@@ -1,5 +1,6 @@
 import queue
 import socket
+import threading
 import time
 import types
 
@@ -154,7 +155,6 @@ def test_stop_waits_for_in_flight_handler(make_server, inbox):
         client.sendall(b"tial")
         client.close()
 
-    import threading
     threading.Thread(target=finish, daemon=True).start()
     s.stop()
     assert inbox.get_nowait() == "partial"

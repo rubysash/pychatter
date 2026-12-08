@@ -1,4 +1,3 @@
-# colors.py
 """WCAG contrast math and palette helpers. Pure: no DB or GUI access."""
 import re
 from collections.abc import Iterable

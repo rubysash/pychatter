@@ -6,13 +6,12 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from chatter.colors import is_valid_hex
-from chatter.config import CONNECTION_COLORS, LOG_BG
+from chatter.config import CONNECTION_COLORS, LOG_BG, WHITE
 from chatter.storage import Message
 
 _URL_RE = re.compile(r"http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+")
 _IP_RE = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3})")
 _NOTICE_COLOR = "#ADB5BD"
-_WHITE = "#FFFFFF"
 _NEAR_TOP = 0.1
 _EXPANDED_LIMIT = 500
 
@@ -26,7 +25,7 @@ class LogView(ttk.Frame):
         self.limit = 100
         self._last_key = None
 
-        self.text = tk.Text(self, wrap="word", state="disabled", bg=LOG_BG, fg=_WHITE,
+        self.text = tk.Text(self, wrap="word", state="disabled", bg=LOG_BG, fg=WHITE,
                             highlightthickness=0, cursor="arrow")
         self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
         self.text["yscrollcommand"] = self.scrollbar.set
@@ -35,7 +34,7 @@ class LogView(ttk.Frame):
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        self.text.tag_configure("own", foreground=_WHITE, font="TkDefaultFont 10 bold")
+        self.text.tag_configure("own", foreground=WHITE, font="TkDefaultFont 10 bold")
         self.text.tag_configure("notice", foreground=_NOTICE_COLOR)
         self.text.tag_configure("hyperlink", font="TkDefaultFont 10 bold", underline=1)
         self.text.bind("<Button-1>", self._on_click)
@@ -57,7 +56,7 @@ class LogView(ttk.Frame):
         self.text.delete("1.0", "end")
         for m in messages:
             color = colors.get(f"{m.ip}:{m.port}") or ip_colors.get(m.ip)
-            resolved = color if is_valid_hex(color) else CONNECTION_COLORS.get(color, _WHITE)
+            resolved = color if is_valid_hex(color) else CONNECTION_COLORS.get(color, WHITE)
             self.text.tag_configure(resolved, foreground=resolved)
             self.text.insert("end", f"{m.timestamp} {m.ip}: ", resolved)
             suffix = " (FAILED)" if m.status == "failure" else ""

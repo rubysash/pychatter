@@ -4,7 +4,7 @@ from collections.abc import Callable
 from tkinter import ttk
 
 from chatter.colors import color_option_label, is_valid_hex
-from chatter.config import CONNECTION_COLORS, LOG_BG
+from chatter.config import CONNECTION_COLORS, HINT_FONT, LOG_BG, WHITE
 from chatter.storage import Connection
 
 
@@ -23,11 +23,11 @@ class ConnectionList(ttk.Frame):
         self._on_select = on_select
         self._on_color = on_color
         self.listbox = tk.Listbox(self, width=30, exportselection=False,
-                                  bg=LOG_BG, fg="#FFFFFF", selectbackground="#555555",
+                                  bg=LOG_BG, fg=WHITE, selectbackground="#555555",
                                   activestyle="none", highlightthickness=0)
         self.listbox.grid(row=0, column=0, sticky="nsew")
         ttk.Label(self, text="Click again to show all  ·  Right-click for color",
-                  font=("Helvetica", 8)).grid(row=1, column=0, pady=(4, 0), sticky="w")
+                  font=HINT_FONT).grid(row=1, column=0, pady=(4, 0), sticky="w")
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
 

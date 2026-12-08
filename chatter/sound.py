@@ -1,4 +1,5 @@
 """Notification sounds for sent and received messages."""
+import sys
 import time
 from pathlib import Path
 from typing import Literal
@@ -37,7 +38,7 @@ class Sounds:
                 "received": pygame.mixer.Sound(str(self._sound_dir / RECEIVED_FILE)),
             }
         except (pygame.error, FileNotFoundError) as e:
-            print(f"Sound disabled: {e}")
+            print(f"Sound disabled: {e}", file=sys.stderr)
             return False
         for effect in effects.values():
             effect.set_volume(VOLUME)
@@ -54,7 +55,7 @@ class Sounds:
         try:
             effect.play()
         except pygame.error as e:
-            print(f"Error playing {kind} sound: {e}")
+            print(f"Error playing {kind} sound: {e}", file=sys.stderr)
             return
         self._last_played = now
 
@@ -64,4 +65,4 @@ class Sounds:
             if pygame.mixer.get_init():
                 pygame.mixer.quit()
         except pygame.error as e:
-            print(f"Error closing sound system: {e}")
+            print(f"Error closing sound system: {e}", file=sys.stderr)

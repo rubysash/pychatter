@@ -7,7 +7,7 @@ from tkinter import messagebox, ttk
 import ttkbootstrap as tb
 
 from chatter.colors import is_readable, is_valid_hex, next_unused_color
-from chatter.config import APP_TITLE, CONNECTION_COLORS
+from chatter.config import APP_TITLE, CONNECTION_COLORS, WHITE
 from chatter.connection_form import ConnectionForm
 from chatter.connection_list import ConnectionList
 from chatter.log_view import LogView
@@ -22,7 +22,6 @@ from chatter.widgets import MessageInput
 DRAIN_MS = 100
 POLL_MS = 1000
 SEND_JOIN_SECONDS = 5.0  # network.send_message's own timeout
-WHITE = "#FFFFFF"
 HEADING_FONT = ("Helvetica", 12, "bold")
 ROOT_BINDINGS = ("<Return>", "<KP_Enter>", "<FocusIn>")
 
@@ -98,7 +97,7 @@ class ChatApp:
         self.message_input.grid(row=1, column=0, columnspan=2, pady=(8, 0), sticky="ew")
 
     def _build_server_group(self, frame: ttk.Frame) -> None:
-        self.server_panel = ServerPanel(frame, self.server, lambda text: self.log_view.append_notice(text))
+        self.server_panel = ServerPanel(frame, self.server, self.log_view.append_notice)
         self.server_panel.grid(row=2, column=0, padx=(10, 5), pady=10, sticky="nsew")
 
     def _build_connection_group(self, frame: ttk.Frame) -> None:

@@ -1,4 +1,4 @@
-# config.py
+"""Constants: paths, version, colors."""
 from pathlib import Path
 
 # DB and sound files live next to the app, never relative to the cwd.
@@ -11,6 +11,9 @@ APP_NAME = "Chat Application"
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
 
 DEFAULT_PORT = 6443
+
+WHITE = "#FFFFFF"
+HINT_FONT = ("Helvetica", 8)
 
 # Background used for the log and connection list. Connection colors are
 # checked for WCAG contrast against this value.
@@ -45,9 +48,4 @@ CONNECTION_COLORS = {
 UI_COLORS = {
     "server_stopped": "#e74c3c",  # darkly "danger"
     "server_running": "#00bc8c",  # darkly "success"
-    "own_message": "#FFFFFF",
 }
-
-# Back-compat aliases for older code/tools
-COLOR_MAPPINGS = CONNECTION_COLORS
-AVAILABLE_COLORS = list(CONNECTION_COLORS.keys())

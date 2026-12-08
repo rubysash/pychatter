@@ -1,4 +1,3 @@
-# history.py
 """Message history for the input box. Pure: no GUI access."""
 
 

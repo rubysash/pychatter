@@ -1,11 +1,10 @@
-# widgets.py
 """Reusable tk widgets: color picker, connection dropdown, message input."""
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 
 from chatter.colors import color_name_for, color_option_label, is_valid_hex
-from chatter.config import CONNECTION_COLORS, LOG_BG
+from chatter.config import CONNECTION_COLORS, HINT_FONT, LOG_BG, WHITE
 from chatter.history import MessageHistory
 from chatter.storage import Connection
 
@@ -64,7 +63,7 @@ class ConnectionDropdown(tk.OptionMenu):
             menu.add_command(
                 label=c.key,
                 command=lambda k=c.key: self.variable.set(k),
-                foreground=c.color if is_valid_hex(c.color) else "#FFFFFF",
+                foreground=c.color if is_valid_hex(c.color) else WHITE,
             )
         current = self.variable.get()
         # Re-set the value so the dropdown re-colors itself.
@@ -79,9 +78,9 @@ class ConnectionDropdown(tk.OptionMenu):
             return None
 
     def _recolor(self, *_) -> None:
-        color = self._colors.get(self.variable.get(), "#FFFFFF")
+        color = self._colors.get(self.variable.get(), WHITE)
         if not is_valid_hex(color):
-            color = "#FFFFFF"
+            color = WHITE
         self.config(fg=color, activeforeground=color)
 
 
@@ -98,7 +97,7 @@ class MessageInput(ttk.Frame):
         self.grid_columnconfigure(0, weight=1)
 
         text = tk.Text(self, height=4, wrap="word", undo=True,
-                       bg=LOG_BG, fg="#FFFFFF", insertbackground="#FFFFFF",
+                       bg=LOG_BG, fg=WHITE, insertbackground=WHITE,
                        highlightthickness=0)
         scroll = ttk.Scrollbar(self, orient="vertical", command=text.yview)
         text["yscrollcommand"] = scroll.set
@@ -109,7 +108,7 @@ class MessageInput(ttk.Frame):
         ttk.Button(self, text="Send", command=self.submit).grid(
             row=0, column=2, padx=(8, 0), sticky="ns")
         ttk.Label(self, text="Enter to send  ·  Shift+Enter for a new line",
-                  font=("Helvetica", 8)).grid(row=1, column=0, columnspan=3,
+                  font=HINT_FONT).grid(row=1, column=0, columnspan=3,
                                               pady=(2, 0), sticky="w")
 
         text.bind("<Return>", self._on_enter)  # "break": the window-level Enter won't double-send
