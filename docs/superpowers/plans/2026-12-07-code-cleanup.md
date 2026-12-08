@@ -12,7 +12,7 @@
 
 **Prerequisite:** ✅ Done. The v1.1.0 UI work is committed (`44558f6`); the work runs on branch `cleanup-and-lock`.
 
-**Status:** Approved 2026-12-07; running subagent-driven. Progress is ticked below as each task passes review.
+**Status:** ✅ Complete (2026-12-07). All 8 tasks passed review; the final whole-branch review passed after one fix wave (`4f03f2e`..`ce50033`): atomic direction migration, single FIFO send worker (in-order delivery), Freeze refreshes when unchecked, slop removal, shared `WHITE`/`HINT_FONT`, README 1.2.0 notes. 93 tests passing, ruff clean. Two leftovers carry into lock-screen Task 3: at close, save sends still queued behind a dead host as failures; remove ChatApp's variable traces on close.
 
 ## Global Constraints
 
