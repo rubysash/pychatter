@@ -12,6 +12,9 @@ def test_steps_explain_ip_port_and_whose_port():
     assert "the port THEY set on their machine" in text
     assert "Add Connection" in text
     assert "Help > Windows Firewall Setup" in text
+    assert "Set Password" in text
+    assert "4. Agree on a password" in text
+    assert "5. Send" in text
 
 
 def test_steps_without_detected_ip_say_how_to_find_it():

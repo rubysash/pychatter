@@ -4,7 +4,9 @@ Python Chat Client so everything not going through big data collection server.
 ![PyChatter chat window with a sample conversation](docs/images/chat-window.png)
 
 *Sample conversation, made-up names and addresses. Each connection shows its nickname in its own color;
-your own messages are bold and start with →. Hovering a name shows when the message was sent and from which IP.*
+your own messages are bold and start with →. One connection has no password yet, so its row is red and the
+badge next to Lock reads "Some chats NOT encrypted". Hovering a name in the log shows when the message was
+sent and from which IP.*
 
 ## etc
 
@@ -18,8 +20,10 @@ your own messages are bold and start with →. Hovering a name shows when the me
 - `chatter/` - the app package: `app.py` (ChatApp), `storage.py` (SQLite), `network.py` (TCP transport),
   `messaging.py`, `sound.py`, `connections.py` (add/delete/rename/recolor connections), `theme.py`
   (themes, font sizes, saved preferences), the lock screen (`auth.py`, `lock_screen.py`, `lock_settings.py`),
+  encryption (`crypto.py` AES-GCM and scrypt, `vault.py` the key that protects `chat_app.db`, `wire.py` the
+  encrypted message format, `keyring.py` connection passwords for the network threads),
   plus the UI pieces (`log_view.py`, `connection_list.py`, `connection_form.py`, `server_panel.py`,
-  `menus.py`, `widgets.py`, ...)
+  `password_dialog.py`, `encryption_badge.py`, `menus.py`, `widgets.py`, ...)
 - `tests/` - pytest suite
 - `tools/` - standalone helper scripts (wav generator, DB dumper, ...), not used by the app
   (`db_manager.py` is experimental). Run them from the repo root, e.g. `python tools/make_wavs.py`;
@@ -29,36 +33,35 @@ your own messages are bold and start with →. Hovering a name shows when the me
 
 The window can be locked behind a password so people walking past can't read your chats.
 
-- **First launch after upgrading:** you're asked to create a lock password (at least 8 characters,
-  typed twice) before any chat content is shown. There's no skip.
+- **First launch:** you're asked to create a lock password (typed twice) before any chat content is
+  shown. There's no skip. The password needs at least 12 characters with an uppercase letter, a lowercase
+  letter, a number and a symbol, and only printable ASCII characters (no accents or emoji).
 - **When it locks:** at startup; when you click **Lock** (next to Freeze) or press **Ctrl+L**; and after
   5 minutes without keyboard or mouse activity in the window.
 - **Settings > Lock Settings…**: change the password (current, new, confirm) and the idle time in
   minutes (0-120; 0 turns the idle lock off). Leave the password fields empty to change only the idle time.
+  Changing the password keeps your history readable.
 - **Wrong password:** "Incorrect password." and the field is disabled for 1, 2, 4, 8, 16 seconds, then
   30 seconds for every failure after that. Nothing is ever locked out or wiped.
 - **While locked:** your server keeps receiving and saving messages, sounds still play and the title may
   flash "New Message!", but no message text, IPs or connection names are shown. Messages that arrived
   while locked are in the log when you unlock (unless Freeze is on - they appear when you turn it off).
 
-**What it does not protect.** This is a privacy screen, not encryption. It only hides the window: the
-message history in `chat_app.db` stays readable by anyone who can open that file (another account
-with access to the folder, an administrator, malware, a copied disk or backup). The password is stored
-only as a salted scrypt hash, but anyone who can edit the database can remove the lock. Anyone using your Windows
-account can remove the lock or open `chat_app.db`, so lock Windows (Win+L) when you step away. Encrypting the
-history is a separate item on the Todo list.
+**What 2.0 encrypts.** The lock password protects `chat_app.db`: message text, nicknames and connection
+passwords are encrypted in the file (AES-256-GCM, with a random key that your lock password unlocks).
+**What it doesn't.** IP addresses, ports, timestamps, colors and who talks to whom stay readable in the
+file and on the network. The keys stay in memory while the app runs, including while the lock screen is up,
+so the lock screen is still only a privacy screen against someone at your keyboard, and malware or anyone
+using your unlocked Windows account can read your chats. Lock Windows (Win+L) when you step away.
 
 A dialog or menu that is already open when the window locks (for example a Delete Logs or Delete Connection
 confirmation, which names the IP) stays on screen until it is dismissed; confirming a delete after the
 lock has come up does nothing.
 
-**Forgot the password?** Close the app, open a Command Prompt in the pychatter folder and run (or `python` if you don't use a .venv):
-
-```
-.venv\Scripts\python -c "import sqlite3; c=sqlite3.connect('chat_app.db'); c.execute(\"DELETE FROM settings WHERE key='lock_password_hash'\"); c.commit()"
-```
-
-The next launch asks you to create a new password. Your messages and connections are kept.
+**Forgot the password?** Click **Forgot password?** on the lock screen. Resetting **permanently scrambles
+all chat history, nicknames and connection passwords**: the messages are deleted and the nicknames and
+passwords are cleared (IPs, ports and colors stay). You have to type `RESET` to confirm, then you create a
+new lock password. There is no way to get the old history back.
 
 ## Connections
 
@@ -69,7 +72,21 @@ The next launch asks you to create a new password. Your messages and connections
   nickname: the list shows `ip:port`, the log the IP). Hover a name in the log for the timestamp and IP.
 - **Search** box above the list: start typing (e.g. `77`) and after a second only the connections whose
   name contains it are left (`77something`, `1977Mustang`). Case doesn't matter; Escape clears it.
-- **Right-click** a connection for **Rename…**, **Color** and **Delete Connection…** (its messages are kept).
+- The first row, **All Logs Combined**, shows every connection's messages together.
+- **Right-click** a connection for **Rename…**, **Set Password…**, **Color** and **Delete Connection…**
+  (its messages are kept).
+- **Passwords:** a connection with a password sends and receives encrypted messages. Agree on the password
+  with the other person out of band (in person or by phone, not over this chat), then both of you right-click
+  the other and choose **Set Password…** (same rules as the lock password). Leave both fields empty and
+  save to remove it; the chat is then no longer encrypted.
+- **Not encrypted:** a connection without a password flashes red in the list, and the badge next to **Lock**
+  reads "Some chats NOT encrypted" (red, flashing) instead of "All chats encrypted" (green).
+- **If it can't be read:** a message that can't be decrypted shows `name: [invalid decryption, right-click
+  the user]`: the passwords differ, so set the right one and the message opens by itself. A plain message from
+  someone you have a password for shows `(not encrypted)` after it.
+- **Changing a password** never makes old messages unreadable: the history is encrypted under your lock
+  password, not the connection password. The previous password still opens incoming messages until the other
+  person switches too.
 - **Who you send to** is shown as "To: name" under the message box: the connection you clicked in the
   list, or the sender of a message you clicked in the log. Showing all messages keeps the last one.
 
@@ -81,6 +98,18 @@ The next launch asks you to create a new password. Your messages and connections
 - **Log Font Size** and **Connections Font Size** (8-20).
 
 Your choices are saved in `chat_app.db` as soon as you pick them.
+
+## Changes in 2.0.0
+
+- **Encryption.** The lock password now encrypts the history in `chat_app.db` (message text, nicknames,
+  connection passwords), and each connection can have its own password that encrypts the messages between
+  the two of you (see Lock screen and Connections).
+- **Breaking:** the wire format changed, so 1.x and 2.0 can't exchange messages, and 2.0 starts with a new,
+  encrypted database. An existing v1 `chat_app.db` is renamed to `chat_app-v1-unencrypted.db` and is never
+  deleted; delete it yourself if you don't need it. It is not imported.
+- New: **All Logs Combined** row, **Set Password…**, red flashing rows and the encryption badge, a
+  **Forgot password?** reset on the lock screen, and a lock password with rules (12+ characters).
+- Fixed: a crash when switching to the Litera or Yeti theme.
 
 ## Changes in 1.5.0
 
@@ -130,7 +159,9 @@ In the app, **Help > How to Connect…** walks through it. In short:
    (the dialog shows yours and has **Copy My IP:Port**).
 3. Add *their* connection: their IP plus the server port **they** set on their machine -
    not yours - and a nickname if you like.
-4. Click them in the Connections list and send. If nothing arrives, each of you allows your
+4. Agree on a password (in person or by phone, not over the chat), then right-click them and choose
+   **Set Password…**. Until you both have it, their row flashes red.
+5. Click them in the Connections list and send. If nothing arrives, each of you allows your
    own server port through the firewall (below).
 
 ## Windows Firewall
@@ -159,7 +190,6 @@ netsh advfirewall firewall delete rule name="PyChatter 6443 from 192.168.1.100"
 
 ## Todo
 
-- encryption
 - send files
 
   
