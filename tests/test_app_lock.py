@@ -285,7 +285,7 @@ def seed(store):
 def test_nothing_loaded_before_first_unlock(make_app, store):
     seed(store)
     app = make_app()  # the vault is closed until the lock password is entered
-    assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS,)
+    assert app.connection_list.row_names() == [ALL_LOGS]
     assert log_text(app).strip() == ""
     app._poll()  # the poll loop does nothing while the vault is closed
     app.refresh()
@@ -296,11 +296,11 @@ def test_unlock_loads_data(make_app, store):
     seed(store)
     app = make_app()
     assert app.lock.try_unlock(PW)
-    assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS, "Alice")
+    assert app.connection_list.row_names() == [ALL_LOGS, "Alice"]
     assert "Alice: top secret" in log_text(app)
     app.lock.lock()
     assert app.lock.try_unlock(PW)  # a later unlock does not load again
-    assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS, "Alice")
+    assert app.connection_list.row_names() == [ALL_LOGS, "Alice"]
 
 
 def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch):
@@ -317,7 +317,7 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     start_server_on_free_port(app)
     app.select_log_filter("10.0.4.1:7000")
     assert "Alice: top secret" in log_text(app)
-    assert "Alice" in app.connection_list.listbox.get(0, "end")
+    assert "Alice" in app.connection_list.row_names()
     assert app.message_input.recipient_label.cget("text") == "To: Alice"
     box = app.message_input
     box._text.insert("1.0", "hello secret self")
@@ -347,7 +347,7 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     assert len(wire_sent) == 1  # the queued one was dropped, not sent as plain text
     assert not app.server.is_running
     assert log_text(app).strip() == ""
-    assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS,)
+    assert app.connection_list.row_names() == [ALL_LOGS]
     assert app.target is None
     assert app.message_input.recipient_label.cget("text") == NO_RECIPIENT
     assert app.log_heading.cget("text") == "Logs for: All Messages"
@@ -358,9 +358,9 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     tk_root.update()
     settle(tk_root, 0.3)  # several drain cycles under the new vault
     assert "top secret" not in log_text(app)
-    names = app.connection_list.listbox.get(0, "end")
+    names = app.connection_list.row_names()
     assert "Alice" not in names
-    assert names == (ALL_LOGS, "10.0.4.1:7000")  # fresh data loaded after the reset
+    assert names == [ALL_LOGS, "10.0.4.1:7000"]  # fresh data loaded after the reset
     assert app.store.messages() == []  # the pre-reset send's "sent" event was dropped
     assert "hello secret self" not in log_text(app)
     assert "sent" not in app.sounds.played

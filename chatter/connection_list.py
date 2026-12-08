@@ -1,30 +1,36 @@
-"""The connections list: a search box over saved connections drawn in their colors."""
+"""The connections list: a search box over saved connections, each with a lock or biohazard icon."""
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from chatter.colors import color_option_label
+from chatter.colors import color_option_label, readable_on
 from chatter.config import CONNECTION_COLORS, HINT_FONT, UI_COLORS
+from chatter.encryption_badge import MUTED
+from chatter.icons import IconCache
 from chatter.storage import Connection
 from chatter.theme import DEFAULT_FONT_SIZE, Palette, current_palette
 
 ALL_LOGS = "All Logs Combined"
 SEARCH_DELAY_MS = 1000  # typing pauses this long before the list filters
+TREE_STYLE = "Connections.Treeview"
+ALL_ITEM = "all"  # item id of the All Logs Combined row; connection rows use their "ip:port"
 
 
 class ConnectionList(ttk.Frame):
-    """Saved connections by name (nickname, else "ip:port"), each in its own color.
+    """Saved connections by name (nickname, else "ip:port"), each in its own color
+    after an icon: a green lock when its password is readable, else a biohazard.
 
     Typing in the search box hides, after a pause, every connection whose name
     does not contain the text (case ignored); Escape clears it. No selection
     means "all messages": clicking the selected row again, or the empty space
     below the rows, clears it. A connection hidden by the search stays selected.
     Row 0 is always "All Logs Combined" (the no-selection row, never filtered,
-    no menu). Right-click selects a row and opens a menu: Rename…, Set Password…,
-    Color, Delete…. `on_select(key or None)` runs when the user changes the
-    selection, and `on_color(key, hex)`, `on_rename(key)`, `on_set_password(key)`,
-    `on_delete(key)` from the menu. `set_flash(on)` recolors unencrypted rows red."""
+    no menu, no icon). Right-click selects a row and opens a menu: Rename…,
+    Set Password…, Color, Delete…. `on_select(key or None)` runs when the user
+    changes the selection, and `on_color(key, hex)`, `on_rename(key)`,
+    `on_set_password(key)`, `on_delete(key)` from the menu. `set_flash(on)`
+    turns unencrypted rows' names and biohazards red (on) or back (off)."""
 
     def __init__(self, parent, on_select: Callable[[str | None], None],
                  on_color: Callable[[str, str], None],
@@ -42,6 +48,8 @@ class ConnectionList(ttk.Frame):
         self._visible: list[Connection] = []
         self._selected: str | None = None
         self._search_job: str | None = None
+        self._icons = IconCache(self)
+        self._row_icons: dict[str, str] = {}
         self.palette = current_palette()
         self.font = tkfont.Font(self, **tkfont.nametofont("TkDefaultFont").actual())
         self.font.configure(size=DEFAULT_FONT_SIZE)
@@ -55,19 +63,21 @@ class ConnectionList(ttk.Frame):
         self.search.trace_add("write", self._schedule_filter)
         self.search_entry.bind("<Escape>", lambda e: self.clear_search())
 
-        self.listbox = tk.Listbox(self, width=30, exportselection=False, font=self.font,
-                                  activestyle="none", highlightthickness=0)
-        self.listbox.grid(row=1, column=0, sticky="nsew")
+        self.tree = ttk.Treeview(self, show="tree", selectmode="browse")
+        # Set after construction: ttkbootstrap swaps a constructor style it did not build for its own.
+        self.tree.configure(style=TREE_STYLE)
+        self.tree.grid(row=1, column=0, sticky="nsew")
         ttk.Label(self, text="Right-click for options",
                   font=HINT_FONT).grid(row=2, column=0, pady=(4, 0), sticky="w")
         self.grid_rowconfigure(1, weight=1)
         self.grid_columnconfigure(0, weight=1)
-        self.menu = tk.Menu(self.listbox, tearoff=0)
-        self.set_palette(self.palette)
+        self.menu = tk.Menu(self.tree, tearoff=0)
+        self._restyle()
+        self._redraw()
 
-        self.listbox.bind("<<ListboxSelect>>", self._on_listbox_select)
-        self.listbox.bind("<Button-1>", self._on_click)
-        self.listbox.bind("<Button-3>", self._on_right_click)
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.tree.bind("<Button-1>", self._on_click)
+        self.tree.bind("<Button-3>", self._on_right_click)
 
     # Contents
     def set_connections(self, conns: list[Connection]) -> None:
@@ -92,23 +102,34 @@ class ConnectionList(ttk.Frame):
     def _redraw(self) -> None:
         needle = self.search.get().strip().casefold()
         self._visible = [c for c in self._connections if needle in c.name.casefold()]
-        self.listbox.delete(0, "end")
-        self.listbox.insert("end", ALL_LOGS)
-        self.listbox.itemconfig(0, {"fg": self.palette.fg, "selectforeground": self.palette.fg})
-        if self._selected is None:
-            self.listbox.selection_set(0)
-        for index, conn in enumerate(self._visible, start=1):
-            self.listbox.insert("end", conn.name)
-            if conn.key == self._selected:
-                self.listbox.selection_set(index)
+        self.tree.delete(*self.tree.get_children())
+        self.tree.insert("", "end", iid=ALL_ITEM, text=ALL_LOGS, tags=(ALL_ITEM,))
+        for conn in self._visible:
+            self.tree.insert("", "end", iid=conn.key, text=conn.name, tags=(conn.key,))
+        self._show_selection()
         self._paint_rows()
 
     def _paint_rows(self) -> None:
-        """Color every connection row (red for unencrypted ones while flashing)."""
+        """Give every row its icon and text color: a lock for encrypted connections,
+        else a biohazard, red (and the name too) while flashing, muted otherwise."""
+        size, bg = self.icon_size(), self.palette.bg
         red = self.palette.ink(UI_COLORS["server_stopped"])
-        for index, conn in enumerate(self._visible, start=1):
-            ink = red if self._flash and not conn.encrypted else self.palette.ink(conn.color)
-            self.listbox.itemconfig(index, {"fg": ink, "selectforeground": ink})
+        self._row_icons = {ALL_ITEM: ""}
+        self._paint(ALL_ITEM, self._icons.get("blank", bg, size), self.palette.fg)
+        for conn in self._visible:
+            if conn.encrypted:
+                icon, image_color, ink = "lock", UI_COLORS["server_running"], self.palette.ink(conn.color)
+            elif self._flash:
+                icon, image_color, ink = "biohazard", UI_COLORS["server_stopped"], red
+            else:
+                icon, image_color, ink = "biohazard-dim", MUTED, self.palette.ink(conn.color)
+            kind = "lock" if icon == "lock" else "biohazard"
+            self._row_icons[conn.key] = icon
+            self._paint(conn.key, self._icons.get(kind, readable_on(image_color, bg), size), ink)
+
+    def _paint(self, item: str, image, ink: str) -> None:
+        self.tree.item(item, image=image)
+        self.tree.tag_configure(item, foreground=ink)
 
     def set_flash(self, on: bool) -> None:
         """Show unencrypted connections in red (on) or their own color (off)."""
@@ -118,19 +139,50 @@ class ConnectionList(ttk.Frame):
     def visible_names(self) -> list[str]:
         return [c.name for c in self._visible]
 
+    def row_names(self) -> list[str]:
+        """Every row's text, top to bottom, All Logs Combined first."""
+        return [self.tree.item(item, "text") for item in self.tree.get_children()]
+
+    def row_icon(self, key: str) -> str:
+        """"lock", "biohazard" (flashing), "biohazard-dim" or "" (All Logs) for a shown row."""
+        return self._row_icons[key]
+
+    def row_color(self, key: str) -> str:
+        """The text color the row is drawn in."""
+        return str(self.tree.tag_configure(key, "foreground"))
+
     def _schedule_filter(self, *_) -> None:
         if self._search_job is not None:
             self.after_cancel(self._search_job)
         self._search_job = self.after(SEARCH_DELAY_MS, self.apply_filter)
 
     # Appearance
+    def icon_size(self) -> int:
+        """Icon pixels: the font's line height less 4, at least 12."""
+        return max(12, self.font.metrics("linespace") - 4)
+
+    def _restyle(self) -> None:
+        """(Re)define the list's style for the palette and font size, and drop
+        icons drawn for the old ones. A theme change drops the style too."""
+        style = ttk.Style(self)
+        p = self.palette
+        style.configure(TREE_STYLE, background=p.bg, fieldbackground=p.bg, foreground=p.fg,
+                        font=self.font, borderwidth=0,
+                        rowheight=max(self.font.metrics("linespace"), self.icon_size()) + 4)
+        # No selected-foreground mapping, so a selected row keeps its own (tag) text color.
+        style.map(TREE_STYLE, background=[("selected", p.select_bg)], foreground=[])
+        self.tree.column("#0", width=30 * self.font.measure("0"))
+        self._icons.clear()
+
     def set_palette(self, palette: Palette) -> None:
         self.palette = palette
-        self.listbox.configure(bg=palette.bg, fg=palette.fg, selectbackground=palette.select_bg)
-        self._redraw()
+        self._restyle()
+        self._paint_rows()
 
     def set_font_size(self, size: int) -> None:
         self.font.configure(size=size)
+        self._restyle()
+        self._paint_rows()
 
     # Selection
     def selected(self) -> str | None:
@@ -140,45 +192,45 @@ class ConnectionList(ttk.Frame):
     def select(self, key: str | None) -> None:
         """Select `key` (None or an unknown key clears the selection). Does not call on_select."""
         self._selected = key if key in {c.key for c in self._connections} else None
-        self.listbox.selection_clear(0, "end")
-        if self._selected is None:
-            self.listbox.selection_set(0)
-        for index, conn in enumerate(self._visible, start=1):
-            if conn.key == self._selected:
-                self.listbox.selection_set(index)
+        self._show_selection()
 
-    def _on_listbox_select(self, _event) -> None:
-        rows = [i for i in self.listbox.curselection() if i > 0]  # row 0 is All Logs
-        self._selected = self._visible[rows[0] - 1].key if rows else None
-        self._on_select(self._selected)
+    def _show_selection(self) -> None:
+        """Highlight the selected row: All Logs for None, no row if the search hides it."""
+        item = ALL_ITEM if self._selected is None else self._selected
+        if self.tree.exists(item):
+            self.tree.selection_set(item)
+            self.tree.focus(item)
+        else:
+            self.tree.selection_set(())
 
-    def _index_at(self, y: int) -> int | None:
-        """Index of the row under y, or None if y is below the last row."""
-        index = self.listbox.nearest(y)
-        bbox = self.listbox.bbox(index) if index >= 0 else None
-        if not bbox or not (bbox[1] <= y < bbox[1] + bbox[3]):
-            return None
-        return index
+    def _on_tree_select(self, _event) -> None:
+        """A selection change from the keyboard or a click. Changes made by this
+        class arrive here too (Tk queues the event); they already match."""
+        rows = self.tree.selection()
+        if not rows:
+            return
+        key = None if rows[0] == ALL_ITEM else rows[0]
+        if key != self._selected:
+            self._selected = key
+            self._on_select(key)
 
     def _on_click(self, event) -> str | None:
-        index = self._index_at(event.y)
-        if index is None or index == 0 or self.listbox.selection_includes(index):
-            self.listbox.selection_clear(0, "end")
-            self.listbox.selection_set(0)
+        item = self.tree.identify_row(event.y)  # "" below the last row
+        if item in ("", ALL_ITEM) or item == self._selected:
             self._selected = None
+            self._show_selection()
             self._on_select(None)
             return "break"
         return None  # the default binding selects the row
 
     def _on_right_click(self, event) -> None:
-        index = self._index_at(event.y)
-        if index is None or index == 0:
+        item = self.tree.identify_row(event.y)
+        if item in ("", ALL_ITEM):
             return
-        self.listbox.selection_clear(0, "end")
-        self.listbox.selection_set(index)
-        self._selected = self._visible[index - 1].key
-        self._on_select(self._selected)
-        self._build_menu(self._selected)
+        self._selected = item
+        self._show_selection()
+        self._on_select(item)
+        self._build_menu(item)
         try:
             self.menu.tk_popup(event.x_root, event.y_root)
         finally:

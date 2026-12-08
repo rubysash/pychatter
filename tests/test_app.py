@@ -3,6 +3,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from tkinter import ttk
 
 import pytest
 
@@ -11,6 +12,7 @@ from chatter import messaging, wire
 from chatter.app import ChatApp
 from chatter.colors import is_readable
 from chatter.config import APP_TITLE
+from chatter.connection_list import TREE_STYLE
 from chatter.encryption_badge import ALL_TEXT, SOME_TEXT
 from chatter.keyring import UnreadablePasswordError
 from chatter.network import send_message
@@ -180,7 +182,7 @@ def test_color_change_updates_heading_list_recipient_and_chat(app):
     app.select_log_filter(key)
     app.set_connection_color(key, SKY)
     assert str(app.log_heading.cget("foreground")) == SKY
-    assert app.connection_list.listbox.itemcget(1, "fg") == SKY
+    assert app.connection_list.row_color(key) == SKY
     assert str(app.message_input.recipient_label.cget("foreground")) == SKY
     index = app.log_view.text.search("colored line", "1.0")
     assert SKY in app.log_view.text.tag_names(index)
@@ -207,9 +209,9 @@ def test_click_selected_again_shows_all(app, tk_root):
     app.add_connection("10.0.0.9", "7000", "", CORAL)
     app.select_log_filter(key)
     show(tk_root)
-    listbox = app.connection_list.listbox
-    x, y, _w, h = listbox.bbox(1)
-    listbox.event_generate("<Button-1>", x=x + 2, y=y + h // 2)
+    tree = app.connection_list.tree
+    x, y, _w, h = tree.bbox(key)
+    tree.event_generate("<Button-1>", x=x + 2, y=y + h // 2)
     tk_root.update()
     assert app.connection_list.selected() is None
     assert heading(app) == ALL_HEADING
@@ -241,11 +243,11 @@ def test_enter_elsewhere_in_window_sends(app, tk_root, monkeypatch):
     app.add_connection("10.0.0.12", "7000", "", CORAL)
     app.message_input._text.insert("1.0", "via enter")
     show(tk_root)
-    app.connection_list.listbox.focus_force()
+    app.connection_list.tree.focus_force()
     tk_root.update()
-    app.connection_list.listbox.event_generate("<Return>")
+    app.connection_list.tree.event_generate("<Return>")
     assert pump(tk_root, lambda: sent)
-    assert sent == [("10.0.0.12", 7000, "via enter")]
+    assert sent == [("10.0.0.12", 7000, b"via enter")]  # no password: plain bytes on the wire
     assert app.message_input.text == ""
 
 
@@ -399,14 +401,14 @@ def test_tab_order_matches_v110(app, tk_root):
         order.append(str(widget.cget("text")))
     assert order == ["Freeze", "Lock"]  # v1.5.0 moves Lock Settings to the Settings menu
     assert widget.tk_focusNext() is app.connection_list.search_entry
-    assert app.connection_list.search_entry.tk_focusNext() is app.connection_list.listbox
+    assert app.connection_list.search_entry.tk_focusNext() is app.connection_list.tree
 
 
 def test_nickname_shown_in_list_heading_log_and_recipient(app):
     key = "10.0.0.20:7000"
     app.add_connection("10.0.0.20", "7000", "77something", CORAL)
     app.store.save_message(Message("2026-01-01 00:00:00", "10.0.0.20", 51000, "hi there", "in"))
-    assert app.connection_list.listbox.get(1) == "77something"
+    assert app.connection_list.row_names()[1] == "77something"
     assert app.target == key
     assert app.message_input.recipient_label.cget("text") == "To: 77something"
     app.select_log_filter(key)
@@ -423,7 +425,7 @@ def test_rename_updates_everywhere(app):
     app.connections.rename(key, lambda prompt, current: asked.append(current) or "  1977Mustang ")
     assert asked == [""]
     assert app.store.connection_names() == {key: "1977Mustang"}
-    assert app.connection_list.listbox.get(1) == "1977Mustang"
+    assert app.connection_list.row_names()[1] == "1977Mustang"
     assert heading(app) == "Logs for: 1977Mustang"
     assert app.message_input.recipient_label.cget("text") == "To: 1977Mustang"
     app.connections.rename(key, lambda prompt, current: None)  # cancelled
@@ -465,7 +467,8 @@ def test_theme_switch_saves_and_recolors(app, store):
         app.set_theme("flatly")
         assert store.get_setting("theme") == "flatly"
         assert app.log_view.text.cget("bg").lower() == "#ffffff"
-        assert app.connection_list.listbox.cget("bg").lower() == "#ffffff"
+        assert ttk.Style().lookup(TREE_STYLE, "fieldbackground").lower() == "#ffffff"
+        assert str(app.connection_list.tree.cget("style")) == TREE_STYLE
         assert app.message_input._text.cget("bg").lower() == "#ffffff"
     finally:
         app.set_theme("darkly")  # the Style is shared by every test
