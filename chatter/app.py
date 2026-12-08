@@ -85,6 +85,7 @@ class ChatApp:
         self.log_heading.pack(side="left", padx=(0, 15))
         ttk.Button(header, text="Delete Logs", command=self.delete_logs).pack(side="left", padx=5)
         self.freeze = tk.BooleanVar(self.root, value=False)
+        self.freeze.trace_add("write", self._on_freeze_changed)
         ttk.Checkbutton(header, text="Freeze", variable=self.freeze).pack(side="left", padx=5)
 
         body = ttk.Frame(frame)
@@ -164,9 +165,13 @@ class ChatApp:
             return f"Could not save message for {message.ip}:{message.port}: {e}"
         return None
 
+    def _on_freeze_changed(self, *_) -> None:
+        if not self.freeze.get():
+            self.refresh()  # catch up on what arrived while frozen
+
     def _poll(self) -> None:
-        """Once a second, pick up DB changes while the server runs, unless frozen."""
-        if self.server.is_running and not self.freeze.get():
+        """Once a second, pick up DB changes unless frozen."""
+        if not self.freeze.get():
             self.refresh()
         self._poll_job = self.root.after(POLL_MS, self._poll)
 

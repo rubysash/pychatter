@@ -289,6 +289,16 @@ def test_frozen_log_does_not_redraw_on_new_messages(app, tk_root):
     assert "while frozen" not in log_text(app)
 
 
+def test_unfreezing_catches_up_at_once_even_with_server_stopped(app, tk_root):
+    assert not app.server.is_running
+    app.freeze.set(True)
+    app.events.received("1.2.3.4", 5555, "missed while frozen")
+    assert pump(tk_root, lambda: app.store.messages())
+    assert "missed while frozen" not in log_text(app)
+    app.freeze.set(False)
+    assert "missed while frozen" in log_text(app)
+
+
 def test_close_cancels_loops_unbinds_and_stops_server(app):
     start_server_on_free_port(app)
     app.close()
