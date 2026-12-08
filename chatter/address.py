@@ -5,7 +5,8 @@ import re
 ADDRESS_ERROR = "Enter an IP address (IPv4 or IPv6) or a hostname."
 
 _LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
-_BRACKET_KEY_RE = re.compile(r"\[([^\]]+)\]:(\d+)")
+_PORT_RE = re.compile(r"[0-9]+")
+_BRACKET_KEY_RE = re.compile(r"\[([^\]]+)\]:([0-9]+)")
 
 
 def _parse_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -33,14 +34,16 @@ def normalize_address(text: str) -> str:
             return str(ip.ipv4_mapped)
         return str(ip)
     host = text.lower().removesuffix(".")
-    if (host and len(host) <= 253
-            and all(_LABEL_RE.fullmatch(label) for label in host.split("."))):
+    labels = host.split(".")
+    # An all-digit last label is never a valid TLD (RFC 3696): it is a mistyped IPv4 address or a number.
+    if (host and len(host) <= 253 and not labels[-1].isdigit()
+            and all(_LABEL_RE.fullmatch(label) for label in labels)):
         return host
     raise ValueError(ADDRESS_ERROR)
 
 
 def format_key(address: str, port: int) -> str:
-    """'host:port', with an IPv6 address in brackets."""
+    """'host:port', with an IPv6 address in brackets. `address` must already be normalized."""
     if ":" in address:
         return f"[{address}]:{port}"
     return f"{address}:{port}"
@@ -53,6 +56,8 @@ def parse_key(key: str) -> tuple[str, int]:
         address, port = m.group(1), m.group(2)
     else:
         address, sep, port = key.rpartition(":")
-        if not sep or ":" in address or not port.isdigit():
+        if not sep or ":" in address or not _PORT_RE.fullmatch(port):
             raise ValueError(f"Malformed connection key: {key!r}")
+    if not 1 <= int(port) <= 65535:
+        raise ValueError(f"Malformed connection key: {key!r}")
     return normalize_address(address), int(port)

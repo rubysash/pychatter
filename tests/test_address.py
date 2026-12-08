@@ -53,3 +53,20 @@ def test_is_ip():
 
 def test_error_text():
     assert ADDRESS_ERROR == "Enter an IP address (IPv4 or IPv6) or a hostname."
+
+
+@pytest.mark.parametrize("bad", ["256.1.1.1", "1.2.3", "192.168.1", "123", "0", "a.b.c.999"])
+def test_rejects_numeric_last_label(bad):
+    with pytest.raises(ValueError):
+        normalize_address(bad)
+
+
+@pytest.mark.parametrize("bad", ["h:0", "h:70000", "[::1]:99999", "h:\u0663", "[::1]:0"])
+def test_parse_key_rejects_bad_port(bad):
+    with pytest.raises(ValueError):
+        parse_key(bad)
+
+
+def test_parse_key_port_bounds():
+    assert parse_key("h:1") == ("h", 1)
+    assert parse_key("h:65535") == ("h", 65535)
