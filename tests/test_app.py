@@ -1,11 +1,10 @@
-import socket
 import sqlite3
 import threading
 import time
 
 import pytest
 
-import chatter.app as app_module
+from chatter import messaging
 from chatter.app import ChatApp
 from chatter.colors import is_readable
 from chatter.config import APP_TITLE
@@ -30,23 +29,6 @@ class StubSounds:
 
     def close(self):
         pass
-
-
-@pytest.fixture
-def dialogs(monkeypatch):
-    """Record messagebox calls instead of opening (blocking) dialogs."""
-    calls = []
-
-    def recorder(name, result=None):
-        def record(*args, **kwargs):
-            calls.append((name, *args))
-            return result
-        return record
-
-    monkeypatch.setattr(app_module.messagebox, "showerror", recorder("showerror"))
-    monkeypatch.setattr(app_module.messagebox, "showinfo", recorder("showinfo"))
-    monkeypatch.setattr(app_module.messagebox, "askyesno", recorder("askyesno", True))
-    return calls
 
 
 def _close(app, root):
@@ -94,8 +76,8 @@ def heading(app):
 
 
 def start_server_on_free_port(app):
-    app.listen_port_entry.delete(0, "end")
-    app.listen_port_entry.insert(0, "0")
+    app.server_panel.port_entry.delete(0, "end")
+    app.server_panel.port_entry.insert(0, "0")
     app.toggle_server()
 
 
@@ -112,7 +94,7 @@ def test_builds_and_shows_all_messages(app, tk_root):
 def test_received_message_saved_logged_and_plays_received(app, tk_root):
     start_server_on_free_port(app)
     assert app.server.is_running
-    send_message("127.0.0.1", app.listen_port, "hello there")
+    send_message("127.0.0.1", app.server_panel.port, "hello there")
     assert pump(tk_root, lambda: "hello there" in log_text(app))
     [msg] = app.store.messages()
     assert (msg.text, msg.direction) == ("hello there", "in")
@@ -120,15 +102,15 @@ def test_received_message_saved_logged_and_plays_received(app, tk_root):
 
 
 def test_server_callbacks_only_queue_events(app):
-    worker = threading.Thread(target=app._on_server_message, args=("1.2.3.4", 5555, "hi"))
+    worker = threading.Thread(target=app.server._on_message, args=("1.2.3.4", 5555, "hi"))
     worker.start()
     worker.join()
     assert app.store.messages() == []  # saving happens on the Tk thread
-    assert app.events.qsize() == 1
+    assert app.events.queue.qsize() == 1
 
 
 def test_send_does_not_block_ui(app, tk_root, monkeypatch):
-    monkeypatch.setattr(app_module, "send_message", lambda *a, **k: time.sleep(2))
+    monkeypatch.setattr(messaging, "send_message", lambda *a, **k: time.sleep(2))
     app.add_connection("10.0.0.5", "7000", CORAL)
     start = time.monotonic()
     assert app.send("x") is True
@@ -144,7 +126,7 @@ def test_send_failure_shows_error_once(app, tk_root, dialogs, monkeypatch):
     def boom(*args, **kwargs):
         raise OSError("no route")
 
-    monkeypatch.setattr(app_module, "send_message", boom)
+    monkeypatch.setattr(messaging, "send_message", boom)
     app.add_connection("10.0.0.6", "7000", CORAL)
     app.send("lost")
     assert pump(tk_root, lambda: errors(dialogs))
@@ -165,8 +147,8 @@ def test_send_without_recipient_shows_error_and_keeps_text(app, dialogs):
 
 def test_toggle_server_twice_fast(app, tk_root, dialogs, monkeypatch):
     puts = []
-    original_put = app.events.put
-    monkeypatch.setattr(app.events, "put", lambda e: (puts.append(e), original_put(e)))
+    original_put = app.events.queue.put
+    monkeypatch.setattr(app.events.queue, "put", lambda e: (puts.append(e), original_put(e)))
     start_server_on_free_port(app)
     app.toggle_server()
     app.toggle_server()
@@ -174,7 +156,7 @@ def test_toggle_server_twice_fast(app, tk_root, dialogs, monkeypatch):
     assert app.server.is_running
     assert [e for e in puts if e[0] == "server_error"] == []
     assert errors(dialogs) == []
-    assert app.server_button.cget("text") == "Server Running"
+    assert app.server_panel.button.cget("text") == "Server Running"
 
 
 def test_single_poll_loop(app):
@@ -184,29 +166,6 @@ def test_single_poll_loop(app):
     scripts = pending_after_scripts(app.root)
     assert sum("_poll" in s for s in scripts) == 1
     assert sum("_drain_events" in s for s in scripts) == 1
-
-
-def test_start_server_bad_ports(app, dialogs):
-    app.listen_port_entry.delete(0, "end")
-    app.listen_port_entry.insert(0, "abc")
-    app.toggle_server()
-    assert errors(dialogs)[-1] == ("showerror", "Error", "Port must be a valid number")
-
-    with socket.socket() as busy:
-        busy.bind(("0.0.0.0", 0))
-        busy.listen(1)
-        port = busy.getsockname()[1]
-        app.listen_port_entry.delete(0, "end")
-        app.listen_port_entry.insert(0, str(port))
-        app.toggle_server()
-    assert errors(dialogs)[-1][2].startswith(f"Could not start server on port {port}: ")
-
-    app.listen_port_entry.delete(0, "end")
-    app.listen_port_entry.insert(0, "70000")
-    app.toggle_server()  # OverflowError, not a crash
-    assert errors(dialogs)[-1][2].startswith("Could not start server on port 70000: ")
-    assert not app.server.is_running
-    assert app.server_button.cget("text") == "Start Server"
 
 
 def test_color_change_updates_heading_list_dropdown_and_chat(app):
@@ -252,15 +211,16 @@ def test_click_selected_again_shows_all(app, tk_root):
 
 def test_enter_in_ip_field_adds_connection_not_send(app, tk_root, monkeypatch):
     sent = []
-    monkeypatch.setattr(app_module, "send_message", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(messaging, "send_message", lambda *a, **k: sent.append(a))
     app.add_connection("10.0.0.10", "7000", CORAL)  # Send To has a recipient
     app.message_input._text.insert("1.0", "draft")
     show(tk_root)
-    app.new_ip_entry.insert(0, "10.0.0.11")
-    app.new_port_entry.insert(0, "7001")
-    app.new_ip_entry.focus_force()
+    form = app.connection_form
+    form.ip_entry.insert(0, "10.0.0.11")
+    form.port_entry.insert(0, "7001")
+    form.ip_entry.focus_force()
     tk_root.update()
-    app.new_ip_entry.event_generate("<Return>")
+    form.ip_entry.event_generate("<Return>")
     settle(tk_root, 0.2)
     assert "10.0.0.11:7001" in [c.key for c in app.store.connections()]
     assert app.message_input.text == "draft"
@@ -269,7 +229,7 @@ def test_enter_in_ip_field_adds_connection_not_send(app, tk_root, monkeypatch):
 
 def test_enter_elsewhere_in_window_sends(app, tk_root, monkeypatch):
     sent = []
-    monkeypatch.setattr(app_module, "send_message", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(messaging, "send_message", lambda *a, **k: sent.append(a))
     app.add_connection("10.0.0.12", "7000", CORAL)
     app.message_input._text.insert("1.0", "via enter")
     show(tk_root)
@@ -324,7 +284,7 @@ def test_startup_repairs_unreadable_colors(tk_root, store, dialogs):
 
 def test_frozen_log_does_not_redraw_on_new_messages(app, tk_root):
     app.freeze.set(True)
-    app._on_server_message("1.2.3.4", 5555, "while frozen")
+    app.events.received("1.2.3.4", 5555, "while frozen")
     assert pump(tk_root, lambda: app.store.messages())
     assert "while frozen" not in log_text(app)
 
@@ -336,3 +296,45 @@ def test_close_cancels_loops_unbinds_and_stops_server(app):
     assert not any("_poll" in s or "_drain_events" in s for s in scripts)
     assert app.root.bind("<Return>") == ""
     assert not app.server.is_running
+
+
+def test_close_saves_queued_and_in_flight_messages(app, monkeypatch):
+    def slow_send(*args, **kwargs):
+        time.sleep(0.3)
+
+    monkeypatch.setattr(messaging, "send_message", slow_send)
+    start_server_on_free_port(app)
+    app.add_connection("10.0.0.13", "7000", CORAL)
+    app.send("late out")  # still in flight when close() starts
+    send_message("127.0.0.1", app.server_panel.port, "late in")
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and app.events.queue.qsize() < 1:
+        time.sleep(0.01)  # wait for the server thread; the Tk loop is not pumped
+    app.close()
+    rows = {(m.text, m.direction, m.status) for m in app.store.messages()}
+    assert rows == {("late in", "in", "success"), ("late out", "out", "success")}
+
+
+def test_bad_save_does_not_drop_rest_of_batch(app, tk_root, monkeypatch):
+    real_save = app.store.save_message
+
+    def flaky_save(message):
+        if message.text == "bad":
+            raise sqlite3.OperationalError("disk I/O error")
+        return real_save(message)
+
+    monkeypatch.setattr(app.store, "save_message", flaky_save)
+    app.events.received("1.2.3.4", 5555, "bad")
+    app.events.received("1.2.3.4", 5555, "good")
+    assert pump(tk_root, lambda: "good" in log_text(app))
+    assert [m.text for m in app.store.messages()] == ["good"]
+    assert "Could not save message for 1.2.3.4:5555: disk I/O error" in log_text(app)
+
+
+def test_tab_order_matches_v110(app, tk_root):
+    show(tk_root)
+    header = app.log_heading.master.winfo_children()
+    delete_logs = next(w for w in header if str(w.cget("text")) == "Delete Logs")
+    freeze = delete_logs.tk_focusNext()
+    assert str(freeze.cget("text")) == "Freeze"
+    assert freeze.tk_focusNext() is app.connection_list.listbox

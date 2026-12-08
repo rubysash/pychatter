@@ -1,3 +1,5 @@
+from tkinter import messagebox
+
 import pytest
 import ttkbootstrap as tb
 
@@ -30,3 +32,21 @@ def tk_root(_tk_session_root):
     root.unbind("<Return>")
     root.withdraw()
     root.update_idletasks()
+
+
+@pytest.fixture
+def dialogs(monkeypatch):
+    """Record messagebox calls instead of opening (blocking) dialogs.
+    askyesno answers yes."""
+    calls = []
+
+    def recorder(name, result=None):
+        def record(*args, **kwargs):
+            calls.append((name, *args))
+            return result
+        return record
+
+    monkeypatch.setattr(messagebox, "showerror", recorder("showerror"))
+    monkeypatch.setattr(messagebox, "showinfo", recorder("showinfo"))
+    monkeypatch.setattr(messagebox, "askyesno", recorder("askyesno", True))
+    return calls
