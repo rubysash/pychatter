@@ -1,3 +1,4 @@
+import os
 from tkinter import messagebox
 
 import pytest
@@ -19,6 +20,8 @@ def _tk_session_root():
     # root is shared by all tests (ruling R1).
     root = tb.Window(themename="darkly")
     root.withdraw()
+    # Keep test windows off the user's screen when tests deiconify them.
+    root.geometry("+-32000+-32000")
     yield root
     root.destroy()
 
@@ -32,6 +35,17 @@ def tk_root(_tk_session_root):
     root.unbind("<Return>")
     root.withdraw()
     root.update_idletasks()
+
+
+def pytest_collection_modifyitems(config, items):
+    """Tests marked `focus` grab keyboard focus from whatever the user is doing,
+    so they only run when PYCHATTER_FOCUS_TESTS=1."""
+    if os.environ.get("PYCHATTER_FOCUS_TESTS") == "1":
+        return
+    skip = pytest.mark.skip(reason="steals keyboard focus; set PYCHATTER_FOCUS_TESTS=1")
+    for item in items:
+        if "focus" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture

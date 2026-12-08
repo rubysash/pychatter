@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--capture=sys"
+markers = ["focus: grabs keyboard focus; runs only with PYCHATTER_FOCUS_TESTS=1"]
 
 [tool.ruff]
 line-length = 110

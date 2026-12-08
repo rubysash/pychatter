@@ -75,6 +75,7 @@ def locked(parts, tk_root):
     return lock, content, text
 
 
+@pytest.mark.focus
 def test_lock_hides_content_and_focuses_entry(tk_root, parts):
     lock, content, _ = locked(parts, tk_root)
     lock.try_unlock(PW)
@@ -123,6 +124,7 @@ def test_content_state_preserved(tk_root, parts):
     assert text.get("1.0", "end-1c") == "draft"
 
 
+@pytest.mark.focus
 def test_return_unlocks_without_reaching_window_binding(tk_root, parts):
     seen = []
     tk_root.bind("<Return>", lambda e: seen.append(1))

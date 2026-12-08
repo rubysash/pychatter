@@ -209,6 +209,7 @@ def test_click_selected_again_shows_all(app, tk_root):
     assert heading(app) == ALL_HEADING
 
 
+@pytest.mark.focus
 def test_enter_in_ip_field_adds_connection_not_send(app, tk_root, monkeypatch):
     sent = []
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: sent.append(a))
@@ -227,6 +228,7 @@ def test_enter_in_ip_field_adds_connection_not_send(app, tk_root, monkeypatch):
     assert sent == []
 
 
+@pytest.mark.focus
 def test_enter_elsewhere_in_window_sends(app, tk_root, monkeypatch):
     sent = []
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: sent.append(a))

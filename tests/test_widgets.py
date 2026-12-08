@@ -1,5 +1,7 @@
 import tkinter as tk
 
+import pytest
+
 from chatter.storage import Connection
 from chatter.widgets import ColorPicker, ConnectionDropdown, MessageInput
 
@@ -13,13 +15,14 @@ def _focus(root, widget):
 def _input(root, sent):
     mi = MessageInput(root, sent.append)
     mi.pack()
-    _focus(root, mi._text)
     return mi
 
 
+@pytest.mark.focus
 def test_enter_sends_and_shift_enter_newlines(tk_root):
     sent = []
     mi = _input(tk_root, sent)
+    _focus(tk_root, mi._text)
     mi._text.insert("end", "a")
     mi._text.event_generate("<Shift-Return>")
     mi._text.insert("end", "b")
@@ -29,10 +32,12 @@ def test_enter_sends_and_shift_enter_newlines(tk_root):
     assert mi.text == ""
 
 
+@pytest.mark.focus
 def test_enter_does_not_reach_window_binding(tk_root):
     record = []
     tk_root.bind("<Return>", lambda e: record.append(1))
     mi = _input(tk_root, [])
+    _focus(tk_root, mi._text)
     mi._text.insert("end", "x")
     mi._text.event_generate("<Return>")
     tk_root.update()
@@ -47,6 +52,7 @@ def test_blank_message_not_sent(tk_root):
     assert sent == []
 
 
+@pytest.mark.focus
 def test_up_down_navigate_history(tk_root):
     sent = []
     mi = _input(tk_root, sent)

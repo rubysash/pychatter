@@ -1,3 +1,5 @@
+import pytest
+
 from chatter.connection_form import ConnectionForm
 
 CORAL = "#FF7B72"
@@ -10,6 +12,7 @@ def make_form(root, added, deleted):
     return form
 
 
+@pytest.mark.focus
 def test_enter_in_ip_field_adds_and_stops_there(tk_root):
     added, window_enter = [], []
     tk_root.bind("<Return>", lambda e: window_enter.append(1))
