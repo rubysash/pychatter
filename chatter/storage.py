@@ -303,6 +303,11 @@ class ChatStore:
                 "WHERE id = ?",
                 (port, self._enc(text, _msg_aad("message", ts, ip, port, direction)), msg_id))
 
+    def delete_message(self, msg_id: int) -> None:
+        """Delete one undecrypted message (a replay found on retry); any other row is kept."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM messages WHERE id = ? AND delivery_status = 'undecrypted'", (msg_id,))
+
     def delete_messages_for_ip(self, ip: str) -> int:
         with self._connect() as conn:
             return conn.execute("DELETE FROM messages WHERE ip = ?", (ip,)).rowcount

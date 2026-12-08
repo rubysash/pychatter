@@ -356,8 +356,9 @@ class ChatApp:
 
     def retry_undecrypted(self, ip: str) -> None:
         """Try the current passwords on every undecrypted message from `ip`;
-        the ones that open become normal messages."""
-        resolved = False
+        the ones that open become normal messages. One whose id was already seen
+        (a replay, here or earlier) is deleted instead, with a notice."""
+        changed, notices = False, []
         for message in self.store.undecrypted_messages(ip):
             if message.payload is None:  # the saved frame itself can't be read
                 continue
@@ -366,16 +367,24 @@ class ChatApp:
                 continue
             port = int(decoded.conn_key.rpartition(":")[2])
             try:
-                self.store.resolve_message(message.id, decoded.text, port)
+                if decoded.msg_id and self._is_seen(decoded.msg_id):
+                    self.store.delete_message(message.id)
+                    notice = f"Ignored a repeated message from {self._sender_name(ip, decoded.conn_key)}"
+                    if notice not in notices:  # once per name per retry
+                        notices.append(notice)
+                else:
+                    self.store.resolve_message(message.id, decoded.text, port)
+                    if decoded.msg_id:  # seen now, so a copy later in this pass is a repeat
+                        self._remember_id(decoded.msg_id, datetime.datetime.now().strftime(TIME_FORMAT))
             except sqlite3.Error as e:
-                self.log_view.append_notice(f"Could not save message for {ip}:{port}: {e}")
+                notices.append(f"Could not save message for {ip}:{port}: {e}")
                 continue
-            if decoded.msg_id:
-                self._remember_id(decoded.msg_id, message.timestamp)
-            resolved = True
-        if resolved:
+            changed = True
+        if changed:
             self.log_view.clear()  # same ids, new text: LogView would skip the redraw
             self.refresh()
+        for text in notices:  # after the redraw, which would wipe them
+            self.log_view.append_notice(text)
 
     def _on_freeze_changed(self, *_) -> None:
         if not self.freeze.get():

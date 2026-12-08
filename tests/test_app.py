@@ -537,6 +537,37 @@ def test_wrong_password_shows_invalid_then_retry_opens(app, tk_root):
     assert statuses == [("success", "finally readable", 7000), ("undecrypted", "", 51000)]
 
 
+def test_retry_keeps_one_copy_of_a_replayed_undecrypted_frame(app, tk_root):
+    key = "10.0.3.9:7000"
+    app.add_connection("10.0.3.9", "7000", "Eve", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)  # the wrong one
+    frame = seal("said once", OTHER_PW)
+    app.events.received("10.0.3.9", 51000, frame)
+    app.events.received("10.0.3.9", 51001, frame)
+    assert pump(tk_root, lambda: len(app.store.undecrypted_messages("10.0.3.9")) == 2)
+    set_password_via_dialog(app, key, OTHER_PW)
+    rows = [(m.text, m.status) for m in app.store.messages()]
+    assert rows == [("said once", "success")]
+    assert notices(app) == ["Ignored a repeated message from Eve"]
+
+
+def test_retry_deletes_replay_of_an_already_seen_message(app, tk_root):
+    key = "10.0.3.10:7000"
+    app.add_connection("10.0.3.10", "7000", "Fay", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)
+    frame = seal("first time", SHARED_PW)
+    app.events.received("10.0.3.10", 51000, frame)
+    assert pump(tk_root, lambda: "Fay: first time" in log_text(app))
+    set_password_via_dialog(app, key, OTHER_PW)
+    set_password_via_dialog(app, key, "Third-Password-1")  # SHARED_PW is forgotten now
+    app.events.received("10.0.3.10", 51001, frame)  # the replay can't be opened
+    assert pump(tk_root, lambda: app.store.undecrypted_messages("10.0.3.10"))
+    set_password_via_dialog(app, key, SHARED_PW)
+    assert app.store.undecrypted_messages("10.0.3.10") == []
+    assert [(m.text, m.status) for m in app.store.messages()] == [("first time", "success")]
+    assert notices(app) == ["Ignored a repeated message from Fay"]
+
+
 def test_replay_dropped_with_notice(app, tk_root, monkeypatch):
     sent = capture_sends(monkeypatch)
     key = "10.0.3.3:7000"

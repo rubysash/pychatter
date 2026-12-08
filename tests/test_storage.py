@@ -185,6 +185,15 @@ def test_undecrypted_roundtrip_and_resolve(store):
     assert raw(store, "SELECT payload FROM messages WHERE id = ?", mid) == [(None,)]
 
 
+def test_delete_message_only_deletes_undecrypted_rows(store):
+    bad = store.save_message(Message("2026-12-07 10:00:00", "10.0.0.1", 5555, "", "in", "undecrypted",
+                                     payload=b"PCE2junk"))
+    good = store.save_message(Message("2026-12-07 10:00:01", "10.0.0.1", 5555, "keep", "in"))
+    store.delete_message(bad)
+    store.delete_message(good)  # a success row is never deleted this way
+    assert [(m.id, m.text, m.status) for m in store.messages()] == [(good, "keep", "success")]
+
+
 def test_seen_ids_and_prune(store):
     assert not store.is_seen("a")
     store.add_seen("a", "2026-01-01 00:00:00")
