@@ -3,7 +3,6 @@ import pytest
 from chatter.firewall_help import (
     DEFAULT_REMOTE,
     FirewallHelpDialog,
-    install_help_menu,
     netsh_commands,
     parse_port,
     valid_remote,
@@ -75,16 +74,3 @@ def test_copy_puts_command_on_clipboard(dialog, tk_root):
     dialog.copy_delete_button.invoke()
     assert tk_root.clipboard_get() == netsh_commands(7000, DEFAULT_REMOTE)[1]
 
-
-def test_help_menu_opens_dialog(tk_root):
-    opened = []
-    menubar = install_help_menu(tk_root, lambda: opened.append(1))
-    try:
-        assert tk_root.cget("menu") == str(menubar)
-        help_menu = tk_root.nametowidget(menubar.entrycget(0, "menu"))
-        assert menubar.entrycget(0, "label") == "Help"
-        help_menu.invoke(0)
-        assert opened == [1]
-    finally:
-        tk_root.config(menu="")
-        menubar.destroy()

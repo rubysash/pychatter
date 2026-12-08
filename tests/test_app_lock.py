@@ -144,7 +144,7 @@ def test_enter_while_locked_does_not_send(make_app, tk_root, monkeypatch):
 
 def test_lock_settings_button_opens_one_dialog(unlocked):
     header_button(unlocked, "Lock Settings…").invoke()
-    dialog = unlocked._lock_settings
+    dialog = unlocked.dialogs.get("lock")
     dialog.withdraw()
     assert dialog.winfo_exists()
     assert open_settings(unlocked) is dialog
@@ -253,5 +253,16 @@ def test_firewall_help_uses_listen_port_and_closes_on_lock(unlocked, tk_root):
     dialog.withdraw()
     assert dialog.port_entry.get() == "7123"
     assert unlocked.open_firewall_help() is dialog  # one at a time
+    unlocked.lock.lock()
+    assert not dialog.winfo_exists()
+
+
+def test_connect_help_shows_listen_port_and_closes_on_lock(unlocked):
+    unlocked.server_panel.port_entry.delete(0, "end")
+    unlocked.server_panel.port_entry.insert(0, "7123")
+    dialog = unlocked.open_connect_help()
+    dialog.withdraw()
+    assert ":7123" in dialog.text.get("1.0", "end")
+    assert unlocked.open_connect_help() is dialog
     unlocked.lock.lock()
     assert not dialog.winfo_exists()

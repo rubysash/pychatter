@@ -1,0 +1,72 @@
+"""Help > How to Connect…: the steps for chatting with someone, with your
+own IP:port ready to send them."""
+import socket
+import tkinter as tk
+from tkinter import ttk
+
+from chatter.config import LOG_BG, WHITE
+
+
+def local_ips() -> list[str]:
+    """This computer's IPv4 addresses (no loopback). Resolves our own host
+    name only; nothing is sent over the network."""
+    try:
+        addresses = socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        return []
+    return [ip for ip in addresses if ip.count(".") == 3 and not ip.startswith("127.")]
+
+
+def connect_steps(port: int, ips: list[str]) -> str:
+    """The How to Connect text for your listen `port` and local `ips`."""
+    yours = "\n".join(f"        {ip}:{port}" for ip in ips) or (
+        f"        <your IP>:{port}   (find your IP with the ipconfig command)")
+    return (
+        "1. Start your server\n"
+        "   Under \"Your Server\", set a Listen Port (default 6443) and click Start Server.\n\n"
+        "2. Tell the other person how to reach you\n"
+        "   Send them your IP address and your listen port:\n"
+        f"{yours}\n"
+        "   If they aren't on your local network, give them your public IP instead and\n"
+        f"   forward port {port} on your router to this computer.\n\n"
+        "3. Add their connection\n"
+        "   A connection is their IP plus the port THEY set on their machine (their\n"
+        "   Listen Port, not yours). Ask them for it. Under \"Their Connection\", enter\n"
+        "   New IP and Port, pick a color, and click Add Connection.\n\n"
+        "4. Send\n"
+        "   Pick them in \"Send To\" (or click them in the Connections list), type, and\n"
+        "   press Enter.\n\n"
+        "Messages not arriving? Each of you must allow your own listen port through\n"
+        "Windows Firewall: Help > Windows Firewall Setup…"
+    )
+
+
+class ConnectHelpDialog(tk.Toplevel):
+    """The steps, read-only, plus a button that copies your IP:port."""
+
+    def __init__(self, master: tk.Misc, port: int, ips: list[str]) -> None:
+        super().__init__(master)
+        self.title("How to Connect")
+        self.transient(master)
+        self.geometry(f"+{master.winfo_rootx() + 80}+{master.winfo_rooty() + 80}")
+        body = ttk.Frame(self, padding=15)
+        body.pack(fill="both", expand=True)
+        steps = connect_steps(port, ips)
+        self.text = tk.Text(body, width=84, height=steps.count("\n") + 2, wrap="none",
+                            bg=LOG_BG, fg=WHITE, highlightthickness=0)
+        self.text.insert("1.0", steps)
+        self.text.config(state="disabled")
+        self.text.pack(fill="both", expand=True)
+        buttons = ttk.Frame(body)
+        buttons.pack(anchor="e", pady=(10, 0))
+        address = f"{ips[0]}:{port}" if ips else ""
+        self.copy_button = ttk.Button(buttons, text="Copy My IP:Port",
+                                      command=lambda: self._copy(address),
+                                      state="normal" if address else "disabled")
+        self.copy_button.pack(side="left", padx=5)
+        ttk.Button(buttons, text="Close", command=self.destroy).pack(side="left", padx=5)
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _copy(self, text: str) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(text)

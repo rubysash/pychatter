@@ -82,6 +82,18 @@ python -m pytest -q
 python -m ruff check .
 ```
 
+## Connecting to someone
+
+In the app, **Help > How to Connect…** walks through it. In short:
+
+1. Start your server ("Your Server" > Listen Port, then **Start Server**).
+2. Tell the other person your IP and your listen port, e.g. `192.168.1.20:6443`
+   (the dialog shows yours and has **Copy My IP:Port**).
+3. Add *their* connection: their IP plus the port **they** set as their Listen Port
+   on their machine - not yours.
+4. Pick them in **Send To** and send. If nothing arrives, each of you allows your own
+   listen port through the firewall (below).
+
 ## Windows Firewall
 
 In the app, **Help > Windows Firewall Setup…** builds these commands for you: type the

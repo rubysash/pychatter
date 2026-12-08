@@ -7,10 +7,13 @@ from tkinter import messagebox, ttk
 import ttkbootstrap as tb
 
 from chatter.config import APP_TITLE, DEFAULT_PORT, WHITE
+from chatter.connect_help import ConnectHelpDialog, local_ips
 from chatter.connection_form import ConnectionForm
 from chatter.connection_list import ConnectionList
 from chatter.connections import Connections
-from chatter.firewall_help import FirewallHelpDialog, install_help_menu, parse_port
+from chatter.dialogs import Dialogs
+from chatter.firewall_help import FirewallHelpDialog, parse_port
+from chatter.help_menu import install_help_menu
 from chatter.lock_screen import LockScreen
 from chatter.lock_settings import LockSettingsDialog
 from chatter.log_view import LogView
@@ -44,8 +47,7 @@ class ChatApp:
         self.events = MessageEvents()
         self.server = ChatServer(self.events.received, self.events.server_error)
         self.flasher = TitleFlasher(root, APP_TITLE)
-        self._lock_settings: LockSettingsDialog | None = None
-        self._firewall_help: FirewallHelpDialog | None = None
+        self.dialogs = Dialogs()
         self.connections = Connections(
             store, on_deleted=lambda: self.select_log_filter(self.connection_list.selected()),
             on_recolored=self._on_connection_recolored, is_locked=lambda: self.lock.is_locked)
@@ -78,9 +80,10 @@ class ChatApp:
         self._build_log_panel(frame)
         self._build_server_group(frame)
         self._build_connection_group(frame)
-        # Unlocked until main() calls lock.start(); locking closes the dialogs.
-        self.lock = LockScreen(root, frame, self.store, on_lock=self._close_dialogs)
-        self.menubar = install_help_menu(root, self.open_firewall_help)
+        # Unlocked until main() calls lock.start(); locking closes any open dialog.
+        self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all)
+        self.menubar = install_help_menu(root, [("How to Connect…", self.open_connect_help),
+                                                ("Windows Firewall Setup…", self.open_firewall_help)])
         self._bind_keys()
 
     def _build_connections_panel(self, frame: ttk.Frame) -> None:
@@ -134,29 +137,20 @@ class ChatApp:
         if not self.lock.is_locked:  # never send the hidden draft from the lock screen
             self.message_input.submit()
 
-    # Lock
+    # Dialogs
     def open_lock_settings(self) -> LockSettingsDialog:
-        """Open the Lock Settings dialog, or raise the one already open."""
-        if self._lock_settings is None or not self._lock_settings.winfo_exists():
-            self._lock_settings = LockSettingsDialog(self.root, self.lock)
-        self._lock_settings.lift()
-        return self._lock_settings
+        return self.dialogs.open("lock", lambda: LockSettingsDialog(self.root, self.lock))
+
+    def open_connect_help(self) -> ConnectHelpDialog:
+        return self.dialogs.open("connect", lambda: ConnectHelpDialog(
+            self.root, self._listen_port(), local_ips()))
 
     def open_firewall_help(self) -> FirewallHelpDialog:
-        """Help > Windows Firewall Setup…, prefilled with your listen port."""
-        if self._firewall_help is None or not self._firewall_help.winfo_exists():
-            panel = self.server_panel
-            port = panel.port or parse_port(panel.port_entry.get().strip()) or DEFAULT_PORT
-            self._firewall_help = FirewallHelpDialog(self.root, port)
-        self._firewall_help.lift()
-        return self._firewall_help
+        return self.dialogs.open("firewall", lambda: FirewallHelpDialog(self.root, self._listen_port()))
 
-    def _close_dialogs(self) -> None:
-        """on_lock: no dialog stays open over the lock screen."""
-        for dialog in (self._lock_settings, self._firewall_help):
-            if dialog is not None and dialog.winfo_exists():
-                dialog.destroy()
-        self._lock_settings = self._firewall_help = None
+    def _listen_port(self) -> int:
+        panel = self.server_panel
+        return panel.port or parse_port(panel.port_entry.get().strip()) or DEFAULT_PORT
 
     # Sending and receiving
     def send(self, text: str) -> bool:
@@ -294,7 +288,7 @@ class ChatApp:
             if kind != "server_error" and (problem := self._save(payload)):
                 print(problem, file=sys.stderr)
         try:
-            self._close_dialogs()
+            self.dialogs.close_all()
             self.lock.stop()
             self.root.config(menu="")
             for job in (self._drain_job, self._poll_job):

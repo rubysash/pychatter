@@ -33,16 +33,6 @@ def parse_port(text: str) -> int | None:
     return int(text) if text.isdigit() and 1 <= int(text) <= 65535 else None
 
 
-def install_help_menu(root: tk.Tk, open_firewall_help) -> tk.Menu:
-    """Give `root` a menu bar with Help > Windows Firewall Setup…"""
-    menubar = tk.Menu(root)
-    help_menu = tk.Menu(menubar, tearoff=0)
-    help_menu.add_command(label="Windows Firewall Setup…", command=open_firewall_help)
-    menubar.add_cascade(label="Help", menu=help_menu)
-    root.config(menu=menubar)
-    return menubar
-
-
 class FirewallHelpDialog(tk.Toplevel):
     """Remote IP + port fields, the generated commands, and Copy buttons."""
 
