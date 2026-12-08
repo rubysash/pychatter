@@ -23,7 +23,8 @@ sent and from which IP.*
   encryption (`crypto.py` AES-GCM and scrypt, `vault.py` the key that protects `chat_app.db`, `wire.py` the
   encrypted message format, `keyring.py` connection passwords for the network threads),
   plus the UI pieces (`log_view.py`, `connection_list.py`, `server_control.py`,
-  `server_dialog.py`, `add_connection_dialog.py`, `password_dialog.py`, `encryption_badge.py`, `menus.py`, `widgets.py`, ...)
+  `server_dialog.py`, `add_connection_dialog.py`, `password_dialog.py`, `encryption_badge.py`, `menus.py`,
+  `widgets.py`, ...)
 - `tests/` - pytest suite
 - `tools/` - standalone helper scripts (wav generator, DB dumper, ...), not used by the app
   (`db_manager.py` is experimental). Run them from the repo root, e.g. `python tools/make_wavs.py`;
@@ -72,8 +73,8 @@ destroys the history without revealing it.
 ## Connections
 
 - **Add** one with **Settings > Add Connection…**: IP, Port, an optional **Nickname**, a color, then
-  **Add Connection** (or Enter in any of the fields). It is unavailable while the app is locked. Adding an existing IP:port again updates its color, and its nickname
-  if you typed one.
+  **Add** (or Enter in any of the fields). It is unavailable while the app is locked. Adding an existing
+  IP:port again updates its color, and its nickname if you typed one.
 - The Connections list, the "Logs for:" heading and the log show the nickname instead of the IP (no
   nickname: the list shows `ip:port`, the log the IP). Hover a name in the log for the timestamp and IP.
 - **Search** box above the list: start typing (e.g. `77`) and after a second only the connections whose
@@ -104,7 +105,9 @@ destroys the history without revealing it.
 
 ## Settings menu
 
-- **Add Connection…** (see Connections) and **Server…** (port, start/stop; the port is saved).
+- **Add Connection…** (see Connections) and **Server…** (port, start/stop; the port is saved when you
+  start the server on it). Locking leaves the server running; a **Forgot password?** reset stops it until
+  the next unlock.
 - **Lock Settings…** (see Lock screen).
 - **Theme**: four dark (Darkly, the default, Superhero, Cyborg, Solar) and four light themes (Flatly,
   Litera, Cosmo, Yeti). Connection colors are darkened on light themes so they stay readable (WCAG AA).
@@ -122,6 +125,8 @@ Your choices are saved in `chat_app.db` as soon as you pick them.
   adds a connection. Both are at the top of the Settings menu and are unavailable while the app is locked.
 - The header shows the server state next to the encryption badge: `Server on :6443` (green) or
   `Server off` (red). Click it to open **Settings > Server…**.
+- The window is at least 940 pixels wide so the whole header fits; a long nickname in "Logs for:" is cut
+  off instead of the buttons, the badge or the server state.
 
 ## Changes in 2.1.0
 
@@ -191,8 +196,8 @@ In the app, **Help > How to Connect…** walks through it. In short:
    `Server on :6443`. To use another port or stop it, click that label or choose **Settings > Server…**.
 2. Tell the other person your IP and your listen port, e.g. `192.168.1.20:6443`
    (the dialog shows yours and has **Copy My IP:Port**).
-3. Add *their* connection with **Settings > Add Connection…**: their IP plus the server port **they** set on their machine -
-   not yours - and a nickname if you like.
+3. Add *their* connection with **Settings > Add Connection…**: their IP plus the server port **they** set
+   on their machine - not yours - and a nickname if you like.
 4. Agree on a password (in person or by phone, not over the chat), then right-click them and choose
    **Set Password…**. Until you both have it, their row flashes red.
 5. Click them in the Connections list and send. If nothing arrives, each of you allows your

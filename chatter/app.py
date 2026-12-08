@@ -69,6 +69,7 @@ class ChatApp:
         self._loaded = False  # connections and messages are read after the first unlock
         self._flash_on = False
         self._flash_job: str | None = None
+        self._poll_job: str | None = None
         self.connections = Connections(
             store, on_added=self._on_connection_added, on_deleted=self._on_connection_deleted,
             on_changed=self._on_connection_changed, is_locked=lambda: self.lock.is_locked,
@@ -89,7 +90,7 @@ class ChatApp:
         root = self.root
         root.title(APP_TITLE)
         root.geometry("1000x800")
-        root.minsize(820, 480)
+        root.minsize(940, 480)  # wide enough for the whole log header with "All Messages"
 
         # Two columns sharing rows, so both sides line up:
         #   row 0: "Connections" heading | "Logs for: ..." + log controls, badge, server status
@@ -126,17 +127,22 @@ class ChatApp:
         header = ttk.Frame(frame)
         header.grid(row=0, column=1, padx=(5, 10), pady=(10, 5), sticky="ew")
         header.lower(self.connection_list)  # Tab order: Delete Logs, Freeze, Lock, then the list
+        # One row: the heading, then the controls, badge and server status, then a
+        # spacer. When the window is too narrow only the heading column shrinks (the
+        # heading text is cut); spare width goes to the spacer, so nothing moves right.
         self.log_heading = ttk.Label(header, text="Logs for: All Messages", font=HEADING_FONT)
-        self.log_heading.pack(side="left", padx=(0, 15))
-        ttk.Button(header, text="Delete Logs", command=self.delete_logs).pack(side="left", padx=5)
+        self.log_heading.grid(row=0, column=0, padx=(0, 15), sticky="w")
+        ttk.Button(header, text="Delete Logs", command=self.delete_logs).grid(row=0, column=1, padx=5)
         self.freeze = tk.BooleanVar(self.root, value=False)
         self._freeze_trace = self.freeze.trace_add("write", self._on_freeze_changed)
-        ttk.Checkbutton(header, text="Freeze", variable=self.freeze).pack(side="left", padx=5)
-        ttk.Button(header, text="Lock", command=lambda: self.lock.lock()).pack(side="left", padx=5)
+        ttk.Checkbutton(header, text="Freeze", variable=self.freeze).grid(row=0, column=2, padx=5)
+        ttk.Button(header, text="Lock", command=lambda: self.lock.lock()).grid(row=0, column=3, padx=5)
         self.badge = EncryptionBadge(header)
-        self.badge.pack(side="left", padx=(10, 0))
+        self.badge.grid(row=0, column=4, padx=(10, 0))
         self.server_status = ServerStatusLabel(header, self.server_control, self.open_server_dialog)
-        self.server_status.pack(side="left", padx=(10, 0))
+        self.server_status.grid(row=0, column=5, padx=(10, 0))
+        header.grid_columnconfigure(0, weight=1)
+        header.grid_columnconfigure(6, weight=1000)
 
         body = ttk.Frame(frame)
         body.grid(row=1, column=1, padx=(5, 10), sticky="nsew")
@@ -211,7 +217,7 @@ class ChatApp:
 
     def open_connect_help(self) -> ConnectHelpDialog:
         return self.dialogs.open("connect", lambda: ConnectHelpDialog(
-            self.root, self._listen_port(), local_ips()))
+            self.root, self._listen_port(), local_ips(), self.server_control.is_running))
 
     def open_firewall_help(self) -> FirewallHelpDialog:
         return self.dialogs.open("firewall", lambda: FirewallHelpDialog(self.root, self._listen_port()))
@@ -405,6 +411,8 @@ class ChatApp:
 
     def _poll(self) -> None:
         """Once a second, pick up DB changes unless frozen."""
+        if self._poll_job is not None:
+            self.root.after_cancel(self._poll_job)  # one timer, even if called directly
         if not self.freeze.get():
             self.refresh()
         self._poll_job = self.root.after(POLL_MS, self._poll)

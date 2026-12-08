@@ -182,6 +182,25 @@ def test_single_poll_loop(app):
     assert sum("_drain_events" in s for s in scripts) == 1
 
 
+def test_connect_help_says_whether_server_runs(app):
+    port = app.server_control.port
+    dialog = app.open_connect_help()
+    dialog.withdraw()
+    text = dialog.text.get("1.0", "end")
+    assert text.startswith("1. Your server is running") and f'"Server on :{port}"' in text
+    dialog.destroy()
+    app.server_control.stop()
+    dialog = app.open_connect_help()
+    dialog.withdraw()
+    assert dialog.text.get("1.0", "end").startswith("1. Your server is off")
+
+
+def test_direct_poll_keeps_one_timer(app):
+    app._poll()
+    app._poll()
+    assert sum("_poll" in s for s in pending_after_scripts(app.root)) == 1
+
+
 def test_color_change_updates_heading_list_recipient_and_chat(app):
     key = "10.0.0.7:7000"
     app.add_connection("10.0.0.7", "7000", "", CORAL)
@@ -844,3 +863,48 @@ def test_theme_switch_recolors_status_label(app):
     finally:
         app.set_theme("darkly")
     assert str(app.server_status.cget("foreground")) == readable_on(UI_COLORS["server_running"], frame_bg())
+
+
+def resize(root, size=None):
+    """Show the window (off-screen) at `size` ("WxH"), or at its minimum size."""
+    if size is None:
+        size = "{}x{}".format(*root.tk.splitlist(root.tk.call("wm", "minsize", root)))
+    show(root)
+    root.geometry(size)
+    root.update()
+    assert f"{root.winfo_width()}x{root.winfo_height()}" == size
+
+
+def assert_header_fits(app, root):
+    """Delete Logs, Freeze, Lock, the badge and the server status are whole and
+    inside the header; only the "Logs for: ..." heading may be cut."""
+    root.update_idletasks()
+    header = app.log_heading.master
+    buttons = {str(w.cget("text")): w for w in header.winfo_children()
+               if w.winfo_class() in ("TButton", "TCheckbutton")}
+    widgets = [buttons["Delete Logs"], buttons["Freeze"], buttons["Lock"], app.badge, app.server_status]
+    assert header.winfo_x() + header.winfo_width() <= header.master.winfo_width()
+    for widget in widgets:
+        assert widget.winfo_ismapped()
+        assert widget.winfo_width() >= widget.winfo_reqwidth()  # not squeezed
+        assert widget.winfo_x() + widget.winfo_width() <= header.winfo_width()
+    assert app.log_heading.winfo_x() + app.log_heading.winfo_width() <= widgets[0].winfo_x()
+
+
+def test_header_fits_at_minimum_size(app, tk_root):
+    resize(tk_root)
+    assert_header_fits(app, tk_root)
+    app.badge.set_state(False)  # the longer "Some chats NOT encrypted"
+    assert_header_fits(app, tk_root)
+    assert app.log_heading.winfo_width() >= app.log_heading.winfo_reqwidth()  # "All Messages" not cut
+
+
+def test_long_nickname_cuts_heading_not_controls(app, tk_root):
+    key = "10.0.0.22:7000"
+    app.add_connection("10.0.0.22", "7000", "N" * 30, CORAL)
+    app.select_log_filter(key)
+    assert heading(app) == "Logs for: " + "N" * 30
+    resize(tk_root, "1000x800")
+    assert_header_fits(app, tk_root)
+    resize(tk_root)
+    assert_header_fits(app, tk_root)
