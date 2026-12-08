@@ -270,12 +270,15 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
 
 **Files:** Move tools into `tools/`; delete `testcolors.py`; extend `pyproject.toml` (created in Task 3); modify `README.md`, `requirements.txt`, `chatter/config.py`, `chatter/network.py` (R14) and `tests/test_network.py`.
 
-- [ ] **Step 0 (R14):** In `chatter/network.py`, close the socket on `OverflowError` in `start()`; close the listening socket before joining in `stop()`; track handler threads and join them in `stop()` with a bounded timeout (≤ the 10 s read timeout; 2 s is enough). Add tests: `test_start_out_of_range_port_raises_and_closes`, `test_stop_returns_quickly` (< 0.2 s), `test_stop_waits_for_in_flight_handler` (a slow raw-socket client that finishes its message within the join timeout is delivered).
+- [x] **Step 0 (R14):** In `chatter/network.py`, close the socket on `OverflowError` in `start()`; close the listening socket before joining in `stop()`; track handler threads and join them in `stop()` with a bounded timeout (≤ the 10 s read timeout; 2 s is enough). Add tests: `test_start_out_of_range_port_raises_and_closes`, `test_stop_returns_quickly` (< 0.2 s), `test_stop_waits_for_in_flight_handler` (a slow raw-socket client that finishes its message within the join timeout is delivered).
 
-- [ ] **Step 1:** `git mv` `db_dumper.py`, `db_manager.py`, `make_wavs.py`, `sound_presets_wavemaker.py` and `makebase64.py` into `tools/`; fix any paths they assume; add a one-line docstring to `db_manager.py`: "Experimental, not used by the app; AES-CBC without authentication; see README Todo: encryption" (F15).
-- [ ] **Step 2:** Remove `numpy` and `colorama` from `requirements.txt` (they're tools-only and already in dev).
-- [ ] **Step 3:** In `pyproject.toml`, set `[tool.ruff] line-length = 110`, `[tool.ruff.lint] select = ["E", "F", "W", "I", "B", "UP", "SIM"]` and `[tool.pytest.ini_options] testpaths = ["tests"]`.
-- [ ] **Step 4:** Run `ruff check . --fix` and then `ruff check .`. Expected: `All checks passed!`
-- [ ] **Step 5:** README: add the project layout, "Run tests" and "Lint" sections.
-- [ ] **Step 6:** Set `APP_VERSION = "1.2.0"`, run the full suite, launch once and confirm the title reads `Chat Application v1.2.0`.
-- [ ] **Step 7: Commit** `chore: move tools, add ruff/pytest config, v1.2.0`
+- [x] **Step 1:** `git mv` `db_dumper.py`, `db_manager.py`, `make_wavs.py`, `sound_presets_wavemaker.py` and `makebase64.py` into `tools/`; fix any paths they assume; add a one-line docstring to `db_manager.py`: "Experimental, not used by the app; AES-CBC without authentication; see README Todo: encryption" (F15).
+- [x] **Step 2:** Remove `numpy` and `colorama` from `requirements.txt` (they're tools-only and already in dev).
+- [x] **Step 3:** In `pyproject.toml`, set `[tool.ruff] line-length = 110`, `[tool.ruff.lint] select = ["E", "F", "W", "I", "B", "UP", "SIM"]` and `[tool.pytest.ini_options] testpaths = ["tests"]`.
+- [x] **Step 4:** Run `ruff check . --fix` and then `ruff check .`. Expected: `All checks passed!`
+- [x] **Step 5:** README: add the project layout, "Run tests" and "Lint" sections.
+- [x] **Step 6:** Set `APP_VERSION = "1.2.0"`, run the full suite, launch once and confirm the title reads `Chat Application v1.2.0`.
+- [x] **Step 7: Commit** `chore: move tools, add ruff/pytest config, v1.2.0`
+
+> **Done:** `f5b3862`, `9f9b65a`. 93 tests passing; `ruff check .` reports "All checks passed!" (7 findings before, none ignored). R14 network leftovers are fixed. Tools are in `tools/` with paths based on the repo root. Version 1.2.0.
+
