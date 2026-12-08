@@ -53,6 +53,11 @@ passwords are encrypted in the file (AES-256-GCM, with a random key that your lo
 file and on the network. The keys stay in memory while the app runs, including while the lock screen is up,
 so the lock screen is still only a privacy screen against someone at your keyboard, and malware or anyone
 using your unlocked Windows account can read your chats. Lock Windows (Win+L) when you step away.
+**On the network**, an encrypted chat hides the message text, but message lengths and timing are visible,
+and someone who records the traffic can try to guess the connection password offline, as many times as
+they like (scrypt and the 12+ character rules slow this down; a long, random password is what really
+stops it). There is no forward secrecy: if a connection password ever leaks, every recorded message sent
+under it can be read, including old ones.
 
 A dialog or menu that is already open when the window locks (for example a Delete Logs or Delete Connection
 confirmation, which names the IP) stays on screen until it is dismissed; confirming a delete after the
@@ -61,7 +66,8 @@ lock has come up does nothing.
 **Forgot the password?** Click **Forgot password?** on the lock screen. Resetting **permanently scrambles
 all chat history, nicknames and connection passwords**: the messages are deleted and the nicknames and
 passwords are cleared (IPs, ports and colors stay). You have to type `RESET` to confirm, then you create a
-new lock password. There is no way to get the old history back.
+new lock password. There is no way to get the old history back. Anyone at your locked PC can do this: it
+destroys the history without revealing it.
 
 ## Connections
 
@@ -82,11 +88,14 @@ new lock password. There is no way to get the old history back.
 - **Not encrypted:** a connection without a password flashes red in the list, and the badge next to **Lock**
   reads "Some chats NOT encrypted" (red, flashing) instead of "All chats encrypted" (green).
 - **If it can't be read:** a message that can't be decrypted shows `name: [invalid decryption, right-click
-  the user]`: the passwords differ, so set the right one and the message opens by itself. A plain message from
-  someone you have a password for shows `(not encrypted)` after it.
-- **Changing a password** never makes old messages unreadable: the history is encrypted under your lock
+  the user]`: the passwords differ, or you haven't set a password for them yet, so set the right one and the
+  message opens by itself. From an IP that isn't in your Connections list it shows `ip: [invalid decryption,
+  add this IP as a connection]`: add the connection, then set its password. A plain message from someone you
+  have a password for shows `(not encrypted)` after it.
+- **Changing a password** never makes your history unreadable: the history is encrypted under your lock
   password, not the connection password. The previous password still opens incoming messages until the other
-  person switches too.
+  person switches too. A message that arrives sealed with an older password than that stays invalid until you
+  enter that password again.
 - **Who you send to** is shown as "To: name" under the message box: the connection you clicked in the
   list, or the sender of a message you clicked in the log. Showing all messages keeps the last one.
 
@@ -105,8 +114,9 @@ Your choices are saved in `chat_app.db` as soon as you pick them.
   connection passwords), and each connection can have its own password that encrypts the messages between
   the two of you (see Lock screen and Connections).
 - **Breaking:** the wire format changed, so 1.x and 2.0 can't exchange messages, and 2.0 starts with a new,
-  encrypted database. An existing v1 `chat_app.db` is renamed to `chat_app-v1-unencrypted.db` and is never
-  deleted; delete it yourself if you don't need it. It is not imported.
+  encrypted database. An existing v1 `chat_app.db` is renamed to `chat_app-v1-unencrypted.db` (or
+  `chat_app-v1-unencrypted-2.db`, `-3`, ... if that name is taken) and is never deleted; delete it yourself
+  if you don't need it. It is not imported.
 - New: **All Logs Combined** row, **Set Password…**, red flashing rows and the encryption badge, a
   **Forgot password?** reset on the lock screen, and a lock password with rules (12+ characters).
 - Fixed: a crash when switching to the Litera or Yeti theme.
