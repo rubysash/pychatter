@@ -4,6 +4,8 @@ from collections.abc import Callable
 from tkinter import font as tkfont
 from tkinter import ttk
 
+from PIL import ImageTk
+
 from chatter.colors import color_option_label, readable_on
 from chatter.config import CONNECTION_COLORS, HINT_FONT, UI_COLORS
 from chatter.encryption_badge import MUTED
@@ -18,7 +20,7 @@ ALL_ITEM = "all"  # item id of the All Logs Combined row; connection rows use th
 ICON_GAP = 4  # transparent pixels between a row's icon and its name
 
 
-def _without(layout: list, element: str) -> list:
+def _without(layout: list[tuple[str, dict]], element: str) -> list[tuple[str, dict]]:
     """A ttk layout spec with `element` removed at any depth."""
     kept = []
     for name, options in layout:
@@ -140,7 +142,7 @@ class ConnectionList(ttk.Frame):
             self._row_icons[conn.key] = icon
             self._paint(conn.key, self._icons.get(kind, readable_on(image_color, bg), size, ICON_GAP), ink)
 
-    def _paint(self, item: str, image, ink: str) -> None:
+    def _paint(self, item: str, image: ImageTk.PhotoImage, ink: str) -> None:
         self.tree.item(item, image=image)
         self.tree.tag_configure(item, foreground=ink)
 

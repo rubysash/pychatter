@@ -52,3 +52,13 @@ def test_icon_cache_pad_adds_a_transparent_right_margin(tk_root):
     assert (padded.width(), padded.height()) == (20, 16)
     assert cache.get("blank", "", 16, pad=4).width() == 20
     assert cache.get("lock", "#00FF00", 16, pad=4) is padded
+
+
+@pytest.mark.parametrize(
+    ("make", "color"), [(lock_image, "#00BC8C"), (biohazard_image, "#ADB5BD")]
+)
+def test_every_visible_pixel_has_the_flat_colour(make, color):
+    want = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+    seen = [p for p in make(color, 17).getdata() if p[3] > 0]
+    assert seen
+    assert all(p[:3] == want for p in seen)

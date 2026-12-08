@@ -23,8 +23,13 @@ def _canvas(size: int) -> tuple[Image.Image, ImageDraw.ImageDraw, float]:
     return img, ImageDraw.Draw(img), big / UNITS
 
 
-def _finish(img: Image.Image, size: int) -> Image.Image:
-    return img.resize((size, size), Image.LANCZOS)
+def _finish(img: Image.Image, size: int, color: str) -> Image.Image:
+    """Downsample, keeping only the alpha: resampling blends in the colour of the clear
+    pixels, so the RGB is put back as the flat `color`."""
+    alpha = img.resize((size, size), Image.LANCZOS).getchannel("A")
+    out = Image.new("RGBA", (size, size), color)
+    out.putalpha(alpha)
+    return out
 
 
 def lock_image(color: str, size: int) -> Image.Image:
@@ -37,7 +42,7 @@ def lock_image(color: str, size: int) -> Image.Image:
     d.rectangle((2 * k, 7 * k, 14 * k - 1, 15 * k - 1), fill=color)
     d.ellipse((7 * k, 9 * k, 9 * k - 1, 11 * k - 1), fill=CLEAR)
     d.line((8 * k, 10 * k, 8 * k, 13 * k), fill=CLEAR, width=max(1, round(k)))
-    return _finish(img, size)
+    return _finish(img, size, color)
 
 
 def biohazard_image(color: str, size: int) -> Image.Image:
@@ -48,7 +53,7 @@ def biohazard_image(color: str, size: int) -> Image.Image:
         d.ellipse(((x - 3.5) * k, (y - 3.5) * k, (x + 3.5) * k, (y + 3.5) * k), outline=color, width=w)
     d.ellipse((5.5 * k, 6.5 * k, 10.5 * k, 11.5 * k), fill=CLEAR)
     d.ellipse((6.5 * k, 7.5 * k, 9.5 * k, 10.5 * k), fill=color)
-    return _finish(img, size)
+    return _finish(img, size, color)
 
 
 class IconCache:
