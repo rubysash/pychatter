@@ -11,9 +11,22 @@ def store(tmp_path):
     return s
 
 
-@pytest.fixture
-def tk_root():
+@pytest.fixture(scope="session")
+def _tk_session_root():
+    # ttkbootstrap's Style is a singleton bound to the first root, so one
+    # root is shared by all tests (ruling R1).
     root = tb.Window(themename="darkly")
     root.withdraw()
     yield root
     root.destroy()
+
+
+@pytest.fixture
+def tk_root(_tk_session_root):
+    root = _tk_session_root
+    yield root
+    for child in root.winfo_children():
+        child.destroy()
+    root.unbind("<Return>")
+    root.withdraw()
+    root.update_idletasks()
