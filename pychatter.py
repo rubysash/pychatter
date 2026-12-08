@@ -15,6 +15,7 @@ def main() -> None:
     try:
         app = ChatApp(tb.Window(themename="darkly"), store, sounds)
         try:
+            app.lock.start()  # create-password view on first run, else locked
             app.root.mainloop()
         finally:
             app.close()

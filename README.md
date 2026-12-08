@@ -11,12 +11,49 @@ Python Chat Client so everything not going through big data collection server.
 
 - `pychatter.py` - entry point (`main()`)
 - `chatter/` - the app package: `app.py` (ChatApp), `storage.py` (SQLite), `network.py` (TCP transport),
-  `messaging.py`, `sound.py`, plus the UI pieces (`log_view.py`, `connection_list.py`, `connection_form.py`,
-  `server_panel.py`, `widgets.py`, ...)
+  `messaging.py`, `sound.py`, `connections.py` (add/delete/recolor connections), the lock screen
+  (`auth.py`, `lock_screen.py`, `lock_settings.py`), plus the UI pieces (`log_view.py`, `connection_list.py`,
+  `connection_form.py`, `server_panel.py`, `widgets.py`, ...)
 - `tests/` - pytest suite
 - `tools/` - standalone helper scripts (wav generator, DB dumper, ...), not used by the app
   (`db_manager.py` is experimental). Run them from the repo root, e.g. `python tools/make_wavs.py`;
   they need `requirements-dev.txt`.
+
+## Lock screen
+
+The window can be locked behind a password so people walking past can't read your chats.
+
+- **First launch after upgrading:** you're asked to create a lock password (at least 8 characters,
+  typed twice) before any chat content is shown. There's no skip.
+- **When it locks:** at startup; when you click **Lock** (next to Freeze) or press **Ctrl+L**; and after
+  5 minutes without keyboard or mouse activity in the window.
+- **Lock Settings…** (next to Lock): change the password (current, new, confirm) and the idle time in
+  minutes (0-120; 0 turns the idle lock off). Leave the password fields empty to change only the idle time.
+- **Wrong password:** "Incorrect password." and the field is disabled for 1, 2, 4, 8, 16 seconds, then
+  30 seconds for every failure after that. Nothing is ever locked out or wiped.
+- **While locked:** your server keeps receiving and saving messages, sounds still play and the title may
+  flash "New Message!", but no message text, IPs or connection names are shown. Messages that arrived
+  while locked are in the log when you unlock.
+
+**What it does not protect.** This is a privacy screen, not encryption. It only hides the window: the
+message history in `chat_app.db` stays readable by anyone who can open that file (another account
+with access to the folder, an administrator, malware, a copied disk or backup). The password is stored
+only as a salted scrypt hash, but anyone who can edit the database can remove the lock. Encrypting the
+history is a separate item on the Todo list.
+
+**Forgot the password?** Close the app, open a Command Prompt in the pychatter folder and run:
+
+```
+.venv\Scripts\python -c "import sqlite3; c=sqlite3.connect('chat_app.db'); c.execute(\"DELETE FROM settings WHERE key='lock_password_hash'\"); c.commit()"
+```
+
+The next launch asks you to create a new password. Your messages and connections are kept.
+
+## Changes in 1.3.0
+
+- Lock screen (see above): password on startup, Lock button, Ctrl+L, idle lock, Lock Settings.
+- When the window closes, messages still waiting to be sent after the 5-second wait are saved as
+  failed instead of being lost.
 
 ## Changes in 1.2.0
 

@@ -61,6 +61,11 @@ class LockScreen:
     def is_locked(self) -> bool:
         return self._locked
 
+    @property
+    def idle_minutes(self) -> float:
+        """The idle delay in effect, in minutes (0 = off)."""
+        return self._idle_delay / 60_000
+
     def start(self) -> None:
         """Show the create view if no password is stored, else lock."""
         self._enter_locked()

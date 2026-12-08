@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from chatter import app as app_module
 from chatter import messaging
 from chatter.app import ChatApp
 from chatter.colors import is_readable
@@ -251,8 +252,10 @@ def test_main_frame_contains_all_ui(app, tk_root):
             yield child
             yield from walk(child)
 
+    lock_frame = app.lock._frame  # the lock screen sits beside main_frame, in the same cell
     stray = [str(w) for w in walk(tk_root)
-             if w is not app.main_frame and not str(w).startswith(prefix)]
+             if w not in (app.main_frame, lock_frame) and not str(w).startswith(prefix)
+             and not str(w).startswith(str(lock_frame) + ".")]
     assert stray == []
     info = app.main_frame.grid_info()
     assert (int(info["row"]), int(info["column"])) == (0, 0)
@@ -327,6 +330,35 @@ def test_close_saves_queued_and_in_flight_messages(app, monkeypatch):
     assert rows == {("late in", "in", "success"), ("late out", "out", "success")}
 
 
+def test_close_saves_sends_still_queued_after_deadline_as_failures(app, monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+
+    def stuck_send(*args, **kwargs):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(messaging, "send_message", stuck_send)
+    monkeypatch.setattr(app_module, "SEND_JOIN_SECONDS", 0.2)
+    app.add_connection("10.0.0.14", "7000", CORAL)
+    app.send("stuck")
+    app.send("never sent")
+    assert started.wait(2)
+    try:
+        app.close()
+    finally:
+        release.set()
+    rows = {(m.text, m.direction, m.status) for m in app.store.messages()}
+    assert ("never sent", "out", "failure") in rows
+
+
+def test_close_removes_freeze_trace(app):
+    assert app.freeze.trace_info()
+    app.close()
+    assert app.freeze.trace_info() == []
+    app.close()  # still safe twice
+
+
 def test_bad_save_does_not_drop_rest_of_batch(app, tk_root, monkeypatch):
     real_save = app.store.save_message
 
@@ -347,6 +379,9 @@ def test_tab_order_matches_v110(app, tk_root):
     show(tk_root)
     header = app.log_heading.master.winfo_children()
     delete_logs = next(w for w in header if str(w.cget("text")) == "Delete Logs")
-    freeze = delete_logs.tk_focusNext()
-    assert str(freeze.cget("text")) == "Freeze"
-    assert freeze.tk_focusNext() is app.connection_list.listbox
+    order, widget = [], delete_logs
+    for _ in range(3):
+        widget = widget.tk_focusNext()
+        order.append(str(widget.cget("text")))
+    assert order == ["Freeze", "Lock", "Lock Settings…"]  # v1.3.0 adds the lock buttons
+    assert widget.tk_focusNext() is app.connection_list.listbox
