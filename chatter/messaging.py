@@ -51,7 +51,10 @@ class MessageEvents:
 
     def join_senders(self, timeout: float) -> None:
         """Wait up to `timeout` seconds for queued and in-flight sends to
-        finish, then stop the worker (a later send() starts a new one)."""
+        finish, then stop the worker (a later send() starts a new one).
+
+        If the wait times out, sends still queued are taken back unsent and
+        reported as "send_failed" events, so nothing is silently lost."""
         worker = self._worker
         if worker is None:
             return
@@ -59,6 +62,22 @@ class MessageEvents:
         worker.join(timeout)
         if not worker.is_alive():
             self._worker = None
+        else:
+            self._hand_back_unsent()
+
+    def _hand_back_unsent(self) -> None:
+        """Take queued sends off the outbox and report them as failed. Queue.get
+        is atomic, so each item is either sent by the worker or handed back,
+        never both. The stuck worker keeps running and serves any later send()."""
+        while True:
+            try:
+                item = self._outbox.get_nowait()
+            except queue.Empty:
+                return
+            if item is not None:
+                ip, port, text, timestamp = item
+                self.queue.put(("send_failed", Message(timestamp, ip, port, text, "out", "failure"),
+                                TimeoutError("not sent before closing")))
 
     def _run(self) -> None:
         while (item := self._outbox.get()) is not None:

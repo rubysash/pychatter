@@ -83,3 +83,38 @@ def test_sends_are_delivered_and_reported_in_submission_order(monkeypatch):
     events.send("10.0.0.1", 7000, "second")
     events.join_senders(3)
     assert [(kind, msg.text) for kind, msg in events.take()] == [("sent", "first"), ("sent", "second")]
+
+
+def test_join_timeout_hands_back_queued_sends_as_failures(monkeypatch):
+    release = threading.Event()
+    calls = []
+
+    def stuck_send(ip, port, text):
+        calls.append(text)
+        release.wait(5)
+
+    monkeypatch.setattr(messaging, "send_message", stuck_send)
+    events = MessageEvents()
+    events.send("10.0.0.1", 7000, "in flight")
+    events.send("10.0.0.1", 7000, "queued 1")
+    events.send("10.0.0.2", 7001, "queued 2")
+    deadline = time.monotonic() + 2
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    events.join_senders(0.2)
+    batch = events.take()
+    assert [(kind, msg.ip, msg.port, msg.text, msg.direction, msg.status) for kind, msg, _ in batch] == [
+        ("send_failed", "10.0.0.1", 7000, "queued 1", "out", "failure"),
+        ("send_failed", "10.0.0.2", 7001, "queued 2", "out", "failure"),
+    ]
+    release.set()
+    time.sleep(0.2)
+    assert calls == ["in flight"]  # handed-back sends are never sent later
+
+
+def test_join_without_timeout_hands_back_nothing(monkeypatch):
+    monkeypatch.setattr(messaging, "send_message", lambda *a, **k: None)
+    events = MessageEvents()
+    events.send("10.0.0.1", 7000, "a")
+    events.join_senders(2)
+    assert [kind for kind, *_ in events.take()] == ["sent"]
