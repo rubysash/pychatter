@@ -63,8 +63,8 @@ class LockScreen:
 
     def start(self) -> None:
         """Show the create view if no password is stored, else lock."""
-        self._load_idle()
         self._enter_locked()
+        self._load_idle()
 
     def lock(self) -> None:
         """Hide the content and show the lock view. Idempotent: on_lock runs
@@ -177,7 +177,10 @@ class LockScreen:
     # ---- idle timer -------------------------------------------------
     def _load_idle(self) -> None:
         """Read the setting once; the activity path must not touch the DB."""
-        raw = self._store.get_setting(auth.IDLE_KEY, str(auth.DEFAULT_IDLE_MINUTES))
+        try:
+            raw = self._store.get_setting(auth.IDLE_KEY, str(auth.DEFAULT_IDLE_MINUTES))
+        except Exception:
+            raw = None  # storage error: fall back to the default delay
         self._idle_delay = parse_idle_ms(raw)
 
     def _restart_idle(self) -> None:

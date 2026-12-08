@@ -76,7 +76,6 @@ def locked(parts, tk_root):
 
 
 @pytest.mark.focus
-@pytest.mark.focus
 def test_lock_hides_content_and_focuses_entry(tk_root, parts):
     lock, content, _ = locked(parts, tk_root)
     lock.try_unlock(PW)
@@ -125,7 +124,6 @@ def test_content_state_preserved(tk_root, parts):
     assert text.get("1.0", "end-1c") == "draft"
 
 
-@pytest.mark.focus
 @pytest.mark.focus
 def test_return_unlocks_without_reaching_window_binding(tk_root, parts):
     seen = []
@@ -312,3 +310,23 @@ def test_activity_does_not_query_store(tk_root, parts, monkeypatch):
     for _ in range(5):
         lock._on_activity(None)
     assert calls == []
+
+
+def test_storage_errors_at_construction_and_start_fail_closed(tk_root, store, monkeypatch):
+    content = tk.Frame(tk_root)
+    content.grid(row=0, column=0)
+    tk.Label(content, text="x").pack()
+    tk_root.update()
+
+    def boom(*a, **k):
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(store, "get_setting", boom)
+    lock = LockScreen(tk_root, content, store)
+    try:
+        lock.start()
+        tk_root.update()
+        assert not content.winfo_ismapped()
+        assert lock.is_locked
+    finally:
+        lock.stop()
