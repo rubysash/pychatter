@@ -45,9 +45,21 @@ class Palette:
         return readable_on(color, self.bg) if is_valid_hex(color) else self.fg
 
 
+def normalize_hex(color: str) -> str:
+    """#rgb -> #rrggbb (some ttkbootstrap themes define 3-digit colors)."""
+    if len(color) == 4 and color.startswith("#"):
+        return "#" + "".join(ch * 2 for ch in color[1:])
+    return color
+
+
+def frame_bg() -> str:
+    """The window/frame background of the current theme, as #RRGGBB."""
+    return normalize_hex(tb.Style().colors.bg)
+
+
 def current_palette() -> Palette:
     colors = tb.Style().colors
-    return Palette(bg=colors.inputbg, fg=colors.inputfg)
+    return Palette(bg=normalize_hex(colors.inputbg), fg=normalize_hex(colors.inputfg))
 
 
 def apply_theme(name: str) -> None:

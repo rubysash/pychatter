@@ -61,3 +61,18 @@ def test_preferences_defaults_roundtrip_and_corrupt_values(store):
 def test_theme_list_has_dark_and_light():
     assert DEFAULT_THEME in THEMES and "flatly" in THEMES and len(THEMES) >= 6
     assert DEFAULT_FONT_SIZE in FONT_SIZES
+
+
+def test_every_theme_gives_a_usable_palette():
+    import ttkbootstrap as tb
+
+    from chatter.theme import THEMES, apply_theme, current_palette
+    try:
+        for name in THEMES:
+            apply_theme(name)
+            p = current_palette()
+            assert len(p.bg) == 7 and len(p.fg) == 7, name
+            assert p.ink("#79C0FF") and p.muted and p.select_bg
+            assert len(tb.Style().colors.bg) in (4, 7)
+    finally:
+        apply_theme("darkly")
