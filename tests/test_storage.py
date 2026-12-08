@@ -1,7 +1,9 @@
 import sqlite3
 
-from chatter import config
-from chatter.storage import Message
+import pytest
+
+from chatter import config, storage
+from chatter.storage import ChatStore, Message
 
 
 def msg(ip, port, text, ts, direction="in"):
@@ -43,12 +45,6 @@ def test_messages_filter_and_order(store):
     assert len(store.messages()) == 4
 
 
-def test_latest_message_id(store):
-    assert store.latest_message_id() == 0
-    new_id = store.save_message(msg("1.1.1.1", 1, "a", "2026-01-01 00:00:01"))
-    assert store.latest_message_id() == new_id
-
-
 def test_delete_messages_for_ip_returns_count(store):
     store.save_message(msg("1.1.1.1", 1, "a", "2026-01-01 00:00:01"))
     store.save_message(msg("1.1.1.1", 2, "b", "2026-01-01 00:00:02"))
@@ -72,10 +68,7 @@ def test_settings_roundtrip(store):
     assert store.get_setting("x") == "2"
 
 
-def test_migrates_v110_database(tmp_path):
-    from chatter.storage import ChatStore
-
-    path = tmp_path / "old.db"
+def make_v110_db(path):
     conn = sqlite3.connect(path)
     conn.execute("""
     CREATE TABLE connections (
@@ -101,6 +94,10 @@ def test_migrates_v110_database(tmp_path):
     conn.commit()
     conn.close()
 
+
+def test_migrates_v110_database(tmp_path):
+    path = tmp_path / "old.db"
+    make_v110_db(path)
     store = ChatStore(path)
     store.init_schema()
     by_port = {m.port: m for m in store.messages()}
@@ -114,3 +111,34 @@ def test_db_path_independent_of_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert config.DB_PATH.is_absolute()
     assert config.DB_PATH.parent == config.APP_DIR
+
+
+class _BackfillFails(sqlite3.Connection):
+    def execute(self, sql, *args):
+        if sql.lstrip().startswith("UPDATE messages SET direction"):
+            raise sqlite3.OperationalError("disk I/O error")
+        return super().execute(sql, *args)
+
+
+def test_failed_backfill_rolls_back_the_new_column(tmp_path, monkeypatch):
+    path = tmp_path / "old.db"
+    make_v110_db(path)
+    rows_before = sqlite3.connect(path).execute(
+        "SELECT id, timestamp, ip, port, message, delivery_status FROM messages ORDER BY id").fetchall()
+    real_connect = sqlite3.connect
+    with monkeypatch.context() as patch:
+        patch.setattr(storage.sqlite3, "connect", lambda p: real_connect(p, factory=_BackfillFails))
+        with pytest.raises(sqlite3.OperationalError):
+            ChatStore(path).init_schema()
+    check = sqlite3.connect(path)
+    assert "direction" not in [r[1] for r in check.execute("PRAGMA table_info(messages)")]
+    check.close()
+
+    store = ChatStore(path)
+    store.init_schema()
+    assert {m.port: m.direction for m in store.messages()} == {6443: "out", 51000: "in"}
+    check = sqlite3.connect(path)
+    rows_after = check.execute(
+        "SELECT id, timestamp, ip, port, message, delivery_status FROM messages ORDER BY id").fetchall()
+    check.close()
+    assert rows_after == rows_before

@@ -70,6 +70,9 @@ class ChatStore:
         try:
             yield conn
             conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
@@ -80,6 +83,9 @@ class ChatStore:
             if "direction" not in columns:
                 # v1.1.0 database: add the column, then apply the old
                 # "port belongs to a saved connection => outgoing" rule once.
+                # One transaction (sqlite3 runs DDL in autocommit unless BEGIN
+                # is explicit), so a failed backfill also undoes the ALTER.
+                conn.execute("BEGIN")
                 conn.execute("ALTER TABLE messages ADD COLUMN direction TEXT NOT NULL DEFAULT 'in'")
                 conn.execute(
                     "UPDATE messages SET direction = 'out' "
@@ -133,10 +139,6 @@ class ChatStore:
                 (*args, limit),
             ).fetchall()
         return [_to_message(r) for r in reversed(rows)]
-
-    def latest_message_id(self) -> int:
-        with self._connect() as conn:
-            return int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0])
 
     def delete_messages_for_ip(self, ip: str) -> int:
         with self._connect() as conn:
