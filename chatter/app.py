@@ -13,6 +13,7 @@ from chatter.connection_list import ConnectionList
 from chatter.connections import Connections
 from chatter.dialogs import Dialogs
 from chatter.firewall_help import FirewallHelpDialog, parse_port
+from chatter.keyring import KeyRing
 from chatter.lock_screen import LockScreen
 from chatter.lock_settings import LockSettingsDialog
 from chatter.log_view import LogView
@@ -45,7 +46,7 @@ class ChatApp:
         self.root = root
         self.store = store
         self.sounds = sounds
-        self.events = MessageEvents()
+        self.events = MessageEvents(KeyRing())
         self.server = ChatServer(self.events.received, self.events.server_error)
         self.flasher = TitleFlasher(root, APP_TITLE)
         self.dialogs = Dialogs()

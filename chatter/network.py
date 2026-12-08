@@ -1,4 +1,4 @@
-"""TCP transport: one connection per message, UTF-8 bytes, sender closes."""
+"""TCP transport: one connection per message, raw bytes, sender closes."""
 import socket
 import threading
 import time
@@ -9,14 +9,14 @@ READ_TIMEOUT_SECONDS = 10.0
 JOIN_TIMEOUT_SECONDS = 2.0
 
 
-def send_message(ip: str, port: int, text: str, timeout: float = 5.0) -> None:
+def send_message(ip: str, port: int, data: bytes, timeout: float = 5.0) -> None:
     """Send one message. Raises OSError on failure (including timeout)."""
     with socket.create_connection((ip, port), timeout=timeout) as conn:
-        conn.sendall(text.encode("utf-8"))
+        conn.sendall(data)
 
 
 class ChatServer:
-    def __init__(self, on_message: Callable[[str, int, str], None],
+    def __init__(self, on_message: Callable[[str, int, bytes], None],
                  on_error: Callable[[str], None]):
         self._on_message = on_message
         self._on_error = on_error
@@ -93,8 +93,8 @@ class ChatServer:
                     if not chunk:
                         break
                     chunks.append(chunk)
-            text = b"".join(chunks).decode("utf-8", errors="replace")
-            if text:
-                self._on_message(addr[0], addr[1], text)
+            data = b"".join(chunks)
+            if data:
+                self._on_message(addr[0], addr[1], data)
         except Exception as e:
             self._on_error(f"Error handling client {addr}: {e}")

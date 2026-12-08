@@ -2,13 +2,15 @@
 
 Server handler threads and the send worker never touch Tk or the DB. They only
 put events on `MessageEvents.queue`, which the Tk thread drains:
-    ("received", Message)   ("sent", Message)
+    ("received", Message, Decoded)   ("sent", Message, msg_id | None)
     ("send_failed", Message, error)   ("server_error", text)
 """
 import datetime
 import queue
 import threading
+import time
 
+from chatter.keyring import KeyRing
 from chatter.network import send_message
 from chatter.storage import Message
 
@@ -18,7 +20,8 @@ def now() -> str:
 
 
 class MessageEvents:
-    def __init__(self) -> None:
+    def __init__(self, keyring: KeyRing) -> None:
+        self.keyring = keyring
         self.queue: queue.Queue = queue.Queue()
         self._outbox: queue.Queue = queue.Queue()  # (ip, port, text, timestamp); None = stop
         self._worker: threading.Thread | None = None  # only touched by the Tk thread
@@ -32,9 +35,15 @@ class MessageEvents:
             self._worker.start()
         self._outbox.put((ip, port, text, now()))
 
-    def received(self, ip: str, port: int, text: str) -> None:
-        """ChatServer on_message callback (server handler thread)."""
-        self.queue.put(("received", Message(now(), ip, port, text, "in")))
+    def received(self, ip: str, port: int, data: bytes) -> None:
+        """ChatServer on_message callback (server handler thread): opens the
+        frame here, off the Tk thread."""
+        decoded = self.keyring.decode(ip, data, time.time())
+        if decoded.status == "success" and decoded.conn_key:
+            port = int(decoded.conn_key.rpartition(":")[2])
+        payload = data if decoded.status == "undecrypted" else None
+        self.queue.put(("received", Message(now(), ip, port, decoded.text, "in", decoded.status,
+                                            payload=payload), decoded))
 
     def server_error(self, text: str) -> None:
         """ChatServer on_error callback (server thread)."""
@@ -85,8 +94,9 @@ class MessageEvents:
 
     def _send(self, ip: str, port: int, text: str, timestamp: str) -> None:
         try:
-            send_message(ip, port, text)
-        except (OSError, UnicodeError) as e:
+            data, msg_id = self.keyring.encode(f"{ip}:{port}", text)
+            send_message(ip, port, data)
+        except Exception as e:  # the worker must outlive any one bad send
             self.queue.put(("send_failed", Message(timestamp, ip, port, text, "out", "failure"), e))
         else:
-            self.queue.put(("sent", Message(timestamp, ip, port, text, "out")))
+            self.queue.put(("sent", Message(timestamp, ip, port, text, "out"), msg_id))

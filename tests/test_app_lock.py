@@ -168,7 +168,7 @@ def test_message_received_while_locked_visible_after_unlock(unlocked, tk_root):
     app = unlocked
     start_server_on_free_port(app)
     app.lock.lock()
-    send_message("127.0.0.1", app.server_panel.port, "while you were away")
+    send_message("127.0.0.1", app.server_panel.port, b"while you were away")
     assert pump(tk_root, lambda: app.store.messages())
     assert [m.text for m in app.store.messages()] == ["while you were away"]
     assert "received" in app.sounds.played

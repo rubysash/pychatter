@@ -95,7 +95,7 @@ def test_builds_and_shows_all_messages(app, tk_root):
 def test_received_message_saved_logged_and_plays_received(app, tk_root):
     start_server_on_free_port(app)
     assert app.server.is_running
-    send_message("127.0.0.1", app.server_panel.port, "hello there")
+    send_message("127.0.0.1", app.server_panel.port, b"hello there")
     assert pump(tk_root, lambda: "hello there" in log_text(app))
     [msg] = app.store.messages()
     assert (msg.text, msg.direction) == ("hello there", "in")
@@ -103,7 +103,7 @@ def test_received_message_saved_logged_and_plays_received(app, tk_root):
 
 
 def test_server_callbacks_only_queue_events(app):
-    worker = threading.Thread(target=app.server._on_message, args=("1.2.3.4", 5555, "hi"))
+    worker = threading.Thread(target=app.server._on_message, args=("1.2.3.4", 5555, b"hi"))
     worker.start()
     worker.join()
     assert app.store.messages() == []  # saving happens on the Tk thread
@@ -291,7 +291,7 @@ def test_startup_repairs_unreadable_colors(tk_root, store, dialogs):
 
 def test_frozen_log_does_not_redraw_on_new_messages(app, tk_root):
     app.freeze.set(True)
-    app.events.received("1.2.3.4", 5555, "while frozen")
+    app.events.received("1.2.3.4", 5555, b"while frozen")
     assert pump(tk_root, lambda: app.store.messages())
     assert "while frozen" not in log_text(app)
 
@@ -299,7 +299,7 @@ def test_frozen_log_does_not_redraw_on_new_messages(app, tk_root):
 def test_unfreezing_catches_up_at_once_even_with_server_stopped(app, tk_root):
     assert not app.server.is_running
     app.freeze.set(True)
-    app.events.received("1.2.3.4", 5555, "missed while frozen")
+    app.events.received("1.2.3.4", 5555, b"missed while frozen")
     assert pump(tk_root, lambda: app.store.messages())
     assert "missed while frozen" not in log_text(app)
     app.freeze.set(False)
@@ -323,7 +323,7 @@ def test_close_saves_queued_and_in_flight_messages(app, monkeypatch):
     start_server_on_free_port(app)
     app.add_connection("10.0.0.13", "7000", "", CORAL)
     app.send("late out")  # still in flight when close() starts
-    send_message("127.0.0.1", app.server_panel.port, "late in")
+    send_message("127.0.0.1", app.server_panel.port, b"late in")
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline and app.events.queue.qsize() < 1:
         time.sleep(0.01)  # wait for the server thread; the Tk loop is not pumped
@@ -370,8 +370,8 @@ def test_bad_save_does_not_drop_rest_of_batch(app, tk_root, monkeypatch):
         return real_save(message)
 
     monkeypatch.setattr(app.store, "save_message", flaky_save)
-    app.events.received("1.2.3.4", 5555, "bad")
-    app.events.received("1.2.3.4", 5555, "good")
+    app.events.received("1.2.3.4", 5555, b"bad")
+    app.events.received("1.2.3.4", 5555, b"good")
     assert pump(tk_root, lambda: "good" in log_text(app))
     assert [m.text for m in app.store.messages()] == ["good"]
     assert "Could not save message for 1.2.3.4:5555: disk I/O error" in log_text(app)
