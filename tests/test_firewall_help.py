@@ -74,3 +74,19 @@ def test_copy_puts_command_on_clipboard(dialog, tk_root):
     dialog.copy_delete_button.invoke()
     assert tk_root.clipboard_get() == netsh_commands(7000, DEFAULT_REMOTE)[1]
 
+
+
+def test_dialog_notes_firewall_rules_need_an_ip(dialog):
+    from chatter.firewall_help import HOSTNAME_NOTE
+    assert HOSTNAME_NOTE == ("Firewall rules need an IP; for a hostname contact use their current IP "
+                             "(it may change).")
+    texts = []
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            if child.winfo_class() in ("TLabel", "Label"):
+                texts.append(str(child.cget("text")))
+            walk(child)
+
+    walk(dialog)
+    assert HOSTNAME_NOTE in texts

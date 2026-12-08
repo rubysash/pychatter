@@ -1,6 +1,6 @@
 import pytest
 
-from chatter.connect_help import HELP_COLUMNS, ConnectHelpDialog, connect_steps, local_ips
+from chatter.connect_help import HELP_COLUMNS, ConnectHelpDialog, connect_steps, local_ips, usable_addresses
 
 
 def test_steps_explain_ip_port_and_whose_port():
@@ -84,3 +84,30 @@ def test_copy_disabled_without_ip(make_dialog):
     d = make_dialog(7000, [])
     assert str(d.copy_button.cget("state")) == "disabled"
 
+
+
+def test_usable_addresses_keep_ipv4_and_global_ipv6_only():
+    found = ["192.168.1.20", "127.0.0.1", "fe80::1", "fd00::1", "::1", "2600::1", "10.0.0.4", "2600::1"]
+    assert usable_addresses(found) == ["192.168.1.20", "2600::1", "10.0.0.4"]
+    assert usable_addresses(["fe80::1%12", "junk", "2001:db8::5"]) == ["2001:db8::5"]
+
+
+def test_local_ips_are_ipv4_or_global_ipv6():
+    for address in local_ips():
+        assert address.count(".") == 3 or address.startswith(("2", "3"))
+
+
+def test_steps_say_ip_or_hostname_and_show_ipv6_bracketed():
+    text = connect_steps(7000, ["192.168.1.20", "2600::1"], True)
+    assert "[2600::1]:7000" in text
+    assert "192.168.1.20:7000" in text
+    flat = " ".join(text.split())
+    assert "their IP or hostname plus the port THEY set" in flat
+    assert "enter their address and Port" in flat
+    assert "IPv6 addresses can change" in flat
+    assert "IPv6" not in connect_steps(7000, ["192.168.1.20"], True)
+
+
+def test_every_line_fits_with_ipv6():
+    text = connect_steps(65535, ["2600:1234:5678:9abc:def0:1234:5678:9abc"], False)
+    assert max(len(line) for line in text.splitlines()) <= HELP_COLUMNS

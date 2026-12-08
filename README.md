@@ -19,17 +19,23 @@ message was sent and from which IP.*
 - The server starts by itself when you unlock (saved port, default 6443); **Settings > Server…** and
   **Settings > Add Connection…** replace the old bottom row.
 - A draggable divider between the Connections list and the chat; the width is remembered.
+- A contact's address can be an IPv4 address, an IPv6 address or a hostname (e.g. a dynamic-DNS name that
+  follows a changing home IP). The server listens on IPv4 and IPv6, and messages are filed under the
+  contact even when a hostname's IP changes.
 - Themes, font sizes, search, rename, colors, and the Help dialogs (How to Connect, Windows Firewall).
 - Checked by the automated test suite and on Windows 11.
 
 ## What's next
 
-1. **Send files** to a connection, in pieces, encrypted like messages (over Direct connections first).
-2. **Relay mode** (last): per connection, choose Direct or Relay. A Relay connection goes through a small
+1. **Privacy at rest:** encrypt contacts' addresses and message times on disk; **Erase everything** (after
+   unlocking); per-contact auto-delete of old messages, with a "keep this message" option.
+2. **Send files** to a connection, in pieces, encrypted like messages (over Direct connections first).
+3. Remove the visible `PCE2` marker from messages and pad message sizes, so length and format reveal less.
+4. **Relay mode** (last): per connection, choose Direct or Relay. A Relay connection goes through a small
    Cloudflare relay you host, so neither side needs a port forward, messages arrive in real time and wait
    while the other person is offline. Encrypted end to end; the relay only sees scrambled data. Comes
    with a diagram and setup instructions. Files can then also go through the relay.
-3. Small fixes: the header can lose a few pixels at 200% display scaling and the minimum window width;
+5. Small fixes: the header can lose a few pixels at 200% display scaling and the minimum window width;
    Lock Settings… and the Help dialogs still open from the lock screen.
 
 ## etc
@@ -96,11 +102,16 @@ destroys the history without revealing it.
 
 ## Connections
 
-- **Add** one with **Settings > Add Connection…**: IP, Port, an optional **Nickname**, a color, then
-  **Add** (or Enter in any of the fields). It is unavailable while the app is locked. Adding an existing
-  IP:port again updates its color, and its nickname if you typed one.
-- The Connections list, the "Logs for:" heading and the log show the nickname instead of the IP (no
-  nickname: the list shows `ip:port`, the log the IP). Hover a name in the log for the timestamp and IP.
+- **Add** one with **Settings > Add Connection…**: Address (an IPv4 or IPv6 address, or a hostname), Port,
+  an optional **Nickname**, a color, then **Add** (or Enter in any of the fields). It is unavailable while
+  the app is locked. Adding an existing address:port again updates its color, and its nickname if you
+  typed one. A hostname and the IP it points to count as different connections.
+- **Hostnames** are looked up only when needed: when you send, and when a message arrives from an IP that
+  no connection matches (to see whether it is a hostname contact whose IP changed). Answers are kept for
+  10 minutes. Adding a connection looks nothing up, so a name that doesn't resolve yet is accepted.
+- The Connections list, the "Logs for:" heading and the log show the nickname instead of the address (no
+  nickname: the list shows `host:port` or `[ipv6]:port`, the log the address). Hover a name in the log for
+  the timestamp and the sender's IP (for a hostname contact, "from 73.1.2.3").
 - **Search** box above the list: start typing (e.g. `77`) and after a second only the connections whose
   name contains it are left (`77something`, `1977Mustang`). Case doesn't matter; Escape clears it.
 - The first row, **All Logs Combined**, shows every connection's messages together.
@@ -146,6 +157,37 @@ destroys the history without revealing it.
 - **Log Font Size** and **Connections Font Size** (8-20).
 
 Your choices are saved in `chat_app.db` as soon as you pick them.
+
+## Privacy
+
+**Hostname lookups.** When PyChatter looks up a contact's hostname it uses Windows' normal DNS, so whoever
+runs your DNS (usually your ISP or router) can see the names you look up. To encrypt those lookups, turn on
+encrypted DNS in Windows 11: **Settings > Network & internet**, open your Wi-Fi or Ethernet connection,
+**DNS server assignment > Edit**, choose **Manual**, turn on IPv4, enter a Preferred DNS such as `1.1.1.1`
+(Cloudflare) or `9.9.9.9` (Quad9), and set DNS over HTTPS to on, with the option for encrypted only. The
+exact wording varies between Windows builds; in short, set DNS to 1.1.1.1 or 9.9.9.9 and choose encrypted
+only. This protects every program on the PC, not just PyChatter.
+
+**Pick hostnames that don't say what they're for.** A dynamic-DNS name like `carl-chat.example.net` tells
+anyone who sees the lookup what it is. Use something neutral.
+
+**What someone watching sees in Direct mode.** The message content is encrypted (when the connection has a
+password). But anyone watching the network (your ISP, the owner of the network you're on) can see that your
+IP is talking to theirs, when, and roughly how much. Encrypted DNS hides the name you looked up, not who you
+then connect to. Relay mode (planned) will hide who you talk to from your own network.
+
+## Changes in 2.4.0
+
+- **Hostnames and IPv6.** A connection's address can be an IPv4 address, an IPv6 address (written
+  `[addr]:port`) or a hostname. Hostnames are looked up only when you send and when a message arrives from
+  an IP no connection matches, and answers are kept for 10 minutes. Add Connection's first field is now
+  **Address:**.
+- The server listens on IPv4 and IPv6 (it falls back to IPv4 only if IPv6 can't be set up).
+- Messages are filed under the contact (by address), so a hostname contact's history stays together when its
+  IP changes. Existing databases are upgraded on startup.
+- How to Connect says "IP or hostname" and lists your global IPv6 addresses; Windows Firewall Setup notes
+  that rules need an IP.
+- README: new Privacy section.
 
 ## Changes in 2.3.1
 
@@ -236,10 +278,11 @@ In the app, **Help > How to Connect…** walks through it. In short:
 
 1. Your server starts by itself when you unlock, on your saved port (default 6443); the header shows
    `Server on :6443`. To use another port or stop it, click that label or choose **Settings > Server…**.
-2. Tell the other person your IP and your listen port, e.g. `192.168.1.20:6443`
-   (the dialog shows yours and has **Copy My IP:Port**).
-3. Add *their* connection with **Settings > Add Connection…**: their IP plus the server port **they** set
-   on their machine - not yours - and a nickname if you like.
+2. Tell the other person your IP (or a hostname that points to you) and your listen port, e.g.
+   `192.168.1.20:6443`; an IPv6 address is written in brackets, `[2600::1]:6443`. The dialog shows your
+   IPv4 and global IPv6 addresses (which may change) and has **Copy My IP:Port**.
+3. Add *their* connection with **Settings > Add Connection…**: their IP or hostname plus the server port
+   **they** set on their machine - not yours - and a nickname if you like.
 4. Agree on a password (in person or by phone, not over the chat), then right-click them and choose
    **Set Password…**. Until you both have it, their row flashes red.
 5. Click them in the Connections list and send. If nothing arrives, each of you allows your

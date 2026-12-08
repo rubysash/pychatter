@@ -14,6 +14,7 @@ DEFAULT_REMOTE = "192.168.1.100"
 # LocalSubnet. No spaces or shell characters, so the pasted command is safe.
 _REMOTE_RE = re.compile(r"[0-9A-Za-z.:/,\-]+")
 REMOTE_ERROR = "Enter an IP, a range like 192.168.1.0/24, or a comma-separated list."
+HOSTNAME_NOTE = "Firewall rules need an IP; for a hostname contact use their current IP (it may change)."
 PORT_ERROR = "Port must be a number from 1 to 65535."
 
 
@@ -49,6 +50,8 @@ class FirewallHelpDialog(tk.Toplevel):
         ttk.Label(body, text="Let another computer reach your server: run the Allow command in an\n"
                              "elevated (Run as administrator) Command Prompt or PowerShell.").grid(
             row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(body, text=HOSTNAME_NOTE, font=HINT_FONT).grid(
+            row=5, column=0, columnspan=4, pady=(6, 0), sticky="w")
         self.remote_entry = self._field(body, 1, 0, "Their IP:", DEFAULT_REMOTE, 22)
         self.port_entry = self._field(body, 1, 2, "Your listen port:", str(port), 8)
         palette = current_palette()

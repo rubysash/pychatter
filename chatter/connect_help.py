@@ -1,20 +1,42 @@
 """Help > How to Connect…: the steps for chatting with someone, with your
 own IP:port ready to send them."""
+import ipaddress
 import socket
 import tkinter as tk
 from tkinter import ttk
 
 from chatter.theme import current_palette
 
+_GLOBAL_V6 = ipaddress.ip_network("2000::/3")  # global unicast: not loopback, fe80::/10 or fc00::/7
+
+
+def usable_addresses(found: list[str]) -> list[str]:
+    """The addresses worth giving someone: IPv4 (no loopback) and global IPv6, once each."""
+    keep: list[str] = []
+    for text in found:
+        try:
+            address = ipaddress.ip_address(text.split("%")[0])
+        except ValueError:
+            continue
+        ok = not address.is_loopback if address.version == 4 else address in _GLOBAL_V6
+        shown = str(address)
+        if ok and shown not in keep:
+            keep.append(shown)
+    return keep
+
 
 def local_ips() -> list[str]:
-    """This computer's IPv4 addresses (no loopback). Resolves our own host
+    """This computer's IPv4 and global IPv6 addresses. Resolves our own host
     name only; nothing is sent over the network."""
     try:
-        addresses = socket.gethostbyname_ex(socket.gethostname())[2]
+        found = [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)]
     except OSError:
         return []
-    return [ip for ip in addresses if ip.count(".") == 3 and not ip.startswith("127.")]
+    return usable_addresses(found)
+
+
+def _with_port(address: str, port: int) -> str:
+    return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
 
 
 HELP_COLUMNS = 84  # the dialog's Text is this wide and does not wrap
@@ -23,8 +45,10 @@ HELP_COLUMNS = 84  # the dialog's Text is this wide and does not wrap
 def connect_steps(port: int, ips: list[str], running: bool) -> str:
     """The How to Connect text for your listen `port` and local `ips`; step 1
     says whether your server is `running`."""
-    yours = "\n".join(f"        {ip}:{port}" for ip in ips) or (
+    yours = "\n".join(f"        {_with_port(ip, port)}" for ip in ips) or (
         f"        <your IP>:{port}   (find your IP with the ipconfig command)")
+    v6note = ("   IPv6 addresses can change; a hostname that follows you is more reliable.\n"
+              if any(":" in ip for ip in ips) else "")
     if running:
         server = (
             "1. Your server is running\n"
@@ -41,11 +65,13 @@ def connect_steps(port: int, ips: list[str], running: bool) -> str:
         "   Send them your IP address and your listen port:\n"
         f"{yours}\n"
         "   If they aren't on your local network, give them your public IP instead and\n"
-        f"   forward port {port} on your router to this computer.\n\n"
+        f"   forward port {port} on your router to this computer.\n"
+        f"{v6note}\n"
         "3. Add their connection\n"
-        "   A connection is their IP plus the port THEY set on their machine (their\n"
-        "   server Port, not yours). Ask them for it. Choose Settings > Add Connection…,\n"
-        "   enter their IP and Port, a Nickname if you like, pick a color, and click Add.\n\n"
+        "   A connection is their IP or hostname plus the port THEY set on their machine\n"
+        "   (their server Port, not yours). Ask them for it. Choose\n"
+        "   Settings > Add Connection…, enter their address and Port, a Nickname if you\n"
+        "   like, pick a color, and click Add.\n\n"
         "4. Agree on a password\n"
         "   Pick a password together (in person or by phone, not over this chat), then\n"
         "   right-click them and choose Set Password…. Until you both have it, their row\n"
