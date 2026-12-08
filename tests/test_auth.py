@@ -57,6 +57,7 @@ def test_tampered_params_are_false_not_error():
         "scrypt$16384$8$0",
         "scrypt$16384$8$99",
         "scrypt$²$8$1",  # superscript two: isdigit() but not int()
+        "scrypt$" + "9" * 5000 + "$8$1",  # int() would raise on huge input
     ]:
         stored = f"{params}${salt_b64}${hash_b64}"
         assert verify_password("correct horse", stored) is False

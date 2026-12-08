@@ -39,7 +39,10 @@ def hash_password(password: str) -> str:
 
 
 def _parse_int(text: str) -> int | None:
-    return int(text) if text.isascii() and text.isdigit() else None
+    # Length cap keeps int() off huge input; 2**20 has 7 digits.
+    if not (0 < len(text) <= 7 and text.isascii() and text.isdigit()):
+        return None
+    return int(text)
 
 
 def _params_ok(n: int | None, r: int | None, p: int | None) -> bool:
