@@ -132,12 +132,19 @@ class Preferences:
 
     @property
     def list_pane_width(self) -> int:
+        saved = self.saved_list_pane_width
+        return DEFAULT_LIST_PANE_WIDTH if saved is None else saved
+
+    @property
+    def saved_list_pane_width(self) -> int | None:
+        """The saved Connections pane width; None when none is saved or it is unreadable
+        or out of range (the window then picks a width that suits the list font)."""
         raw = self._store.get_setting(LIST_PANE_KEY)
         try:
             width = int(raw)  # type: ignore[arg-type]
         except (TypeError, ValueError):
-            return DEFAULT_LIST_PANE_WIDTH
-        return width if MIN_LIST_PANE_WIDTH <= width <= MAX_LIST_PANE_WIDTH else DEFAULT_LIST_PANE_WIDTH
+            return None
+        return width if MIN_LIST_PANE_WIDTH <= width <= MAX_LIST_PANE_WIDTH else None
 
     @list_pane_width.setter
     def list_pane_width(self, width: int) -> None:

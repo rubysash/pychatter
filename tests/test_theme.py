@@ -82,13 +82,15 @@ def test_list_pane_width_defaults_and_rejects_bad_values(store):
     prefs = Preferences(store)
     assert (LIST_PANE_KEY, DEFAULT_LIST_PANE_WIDTH, MIN_LIST_PANE_WIDTH) == ("list_pane_width", 230, 150)
     assert prefs.list_pane_width == DEFAULT_LIST_PANE_WIDTH
+    assert prefs.saved_list_pane_width is None  # nothing saved: the window sizes the list to its font
     for bad in ("abc", "-5", "", "149", str(MAX_LIST_PANE_WIDTH + 1), "99999", "1e9"):
         store.set_setting(LIST_PANE_KEY, bad)
         assert prefs.list_pane_width == DEFAULT_LIST_PANE_WIDTH, bad
+        assert prefs.saved_list_pane_width is None, bad
     for good in (MIN_LIST_PANE_WIDTH, 320, MAX_LIST_PANE_WIDTH):
         prefs.list_pane_width = good
         assert store.get_setting(LIST_PANE_KEY) == str(good)
-        assert Preferences(store).list_pane_width == good
+        assert Preferences(store).list_pane_width == Preferences(store).saved_list_pane_width == good
     for bad in (MIN_LIST_PANE_WIDTH - 1, -5, MAX_LIST_PANE_WIDTH + 1):
         with pytest.raises(ValueError):
             prefs.list_pane_width = bad

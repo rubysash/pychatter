@@ -30,6 +30,7 @@ from chatter.server_dialog import ServerDialog, ServerStatusLabel
 from chatter.sound import Sounds
 from chatter.storage import ChatStore, Connection, Message
 from chatter.theme import (
+    DEFAULT_LIST_PANE_WIDTH,
     MAX_LIST_PANE_WIDTH,
     MIN_LIST_PANE_WIDTH,
     Preferences,
@@ -91,6 +92,11 @@ class ChatApp:
         self.connections.attach(self.connection_list)
         self.set_log_font_size(self.prefs.log_font_size)
         self.set_list_font_size(self.prefs.list_font_size)
+        # Nothing saved: wide enough for the list at its font (the tree's requested width is
+        # known now; the list frame's only after the first layout).
+        if self.prefs.saved_list_pane_width is None:
+            self.panes.paneconfigure(self._list_pane, width=max(
+                DEFAULT_LIST_PANE_WIDTH, self.connection_list.tree.winfo_reqwidth() + 10 + PANE_GAP))
         if store.vault is not None:  # already open (tests); main() opens it at the first unlock
             self._on_unlock()
         self._drain_job = root.after(DRAIN_MS, self._drain_events)
@@ -127,6 +133,8 @@ class ChatApp:
         self.panes.add(self._list_pane, width=self.prefs.list_pane_width, minsize=MIN_LIST_PANE_WIDTH,
                        stretch="never")
         self.panes.add(self._chat_pane, stretch="always")  # minsize: _update_chat_pane_min
+        self._width_at_press: int | None = None
+        self.panes.bind("<ButtonPress-1>", self._on_divider_pressed)
         self.panes.bind("<ButtonRelease-1>", self._on_divider_released)
         self._build_connections_panel(frame, self._list_pane)
         self._build_log_panel(frame, self._chat_pane)
@@ -209,11 +217,17 @@ class ChatApp:
             self.panes.sash_place(0, width, 0)
         self.prefs.list_pane_width = width
 
+    def _on_divider_pressed(self, _event: tk.Event) -> None:
+        self._width_at_press = self.list_pane_width()
+
     def _on_divider_released(self, _event: tk.Event) -> None:
-        """The user let go of the divider (Tk already kept it within the minimums)."""
-        width = max(MIN_LIST_PANE_WIDTH, min(self.list_pane_width(), MAX_LIST_PANE_WIDTH))
-        if width != self.prefs.list_pane_width:
-            self.prefs.list_pane_width = width
+        """The user let go of the divider (Tk already kept it within the minimums).
+        Saved only when it moved: a click on a divider that a narrow window has
+        pushed left must not replace the saved width with the squeezed one."""
+        pressed, self._width_at_press = self._width_at_press, None
+        width = self.list_pane_width()
+        if pressed is not None and width != pressed:
+            self.prefs.list_pane_width = max(MIN_LIST_PANE_WIDTH, min(width, MAX_LIST_PANE_WIDTH))
 
     def _chat_pane_min(self) -> int:
         """The width the log header needs for Delete Logs, Freeze, Lock, the badge

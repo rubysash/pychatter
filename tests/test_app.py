@@ -1072,3 +1072,45 @@ def test_dragging_divider_saves_on_release(app, tk_root, store):
     assert_header_fits(app, tk_root)
     assert app.list_pane_width() > DEFAULT_LIST_PANE_WIDTH
     assert store.get_setting("list_pane_width") == str(app.list_pane_width())
+
+
+def test_click_on_squeezed_divider_keeps_saved_width(tk_root, store, dialogs):
+    store.set_setting("list_pane_width", "500")
+    app = fresh_app(tk_root, store)
+    try:
+        resize(tk_root)  # the narrow window has pushed the divider left of 500
+        squeezed = app.list_pane_width()
+        assert squeezed < 500
+        panes = app.panes
+        grab = squeezed + int(panes.cget("sashwidth")) // 2
+        panes.event_generate("<ButtonPress-1>", x=grab, y=50)
+        tk_root.update()  # a real click has an event-loop turn between press and release
+        panes.event_generate("<ButtonRelease-1>", x=grab, y=50)
+        tk_root.update()
+        assert app.list_pane_width() == squeezed
+        assert store.get_setting("list_pane_width") == "500"
+        resize(tk_root, "1400x800")
+        assert pane_width_near(app, 500)
+    finally:
+        _close(app, tk_root)
+
+
+def test_unsaved_width_fits_the_list_font(tk_root, store, dialogs):
+    store.set_setting("list_font_size", "20")
+    app = fresh_app(tk_root, store)
+    try:
+        resize(tk_root, "1400x800")
+        needed = app.connection_list.winfo_reqwidth() + 10 + app_module.PANE_GAP
+        assert needed > DEFAULT_LIST_PANE_WIDTH
+        assert pane_width_near(app, needed)
+        assert app.connection_list.winfo_width() >= app.connection_list.winfo_reqwidth()
+        assert store.get_setting("list_pane_width") is None  # nothing saved until the user moves it
+    finally:
+        _close(app, tk_root)
+    store.set_setting("list_pane_width", "300")  # a saved width still wins
+    again = fresh_app(tk_root, store)
+    try:
+        resize(tk_root, "1400x800")
+        assert pane_width_near(again, 300)
+    finally:
+        _close(again, tk_root)
