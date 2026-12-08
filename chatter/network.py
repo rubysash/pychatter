@@ -1,6 +1,7 @@
 """TCP transport: one connection per message, UTF-8 bytes, sender closes."""
 import socket
 import threading
+import time
 from typing import Callable
 
 ACCEPT_POLL_SECONDS = 0.5
@@ -22,6 +23,8 @@ class ChatServer:
         self._sock = None
         self._thread = None
         self._stop_event = None
+        self._handlers = []
+        self._handlers_lock = threading.Lock()
 
     @property
     def is_running(self) -> bool:
@@ -37,7 +40,7 @@ class ChatServer:
             sock.bind(("0.0.0.0", port))
             sock.listen(10)
             sock.settimeout(ACCEPT_POLL_SECONDS)
-        except OSError:
+        except (OSError, OverflowError):
             sock.close()
             raise
         self._sock = sock
@@ -51,8 +54,15 @@ class ChatServer:
         if not self.is_running:
             return
         self._stop_event.set()
-        self._thread.join(JOIN_TIMEOUT_SECONDS)
+        # Close first: the accept loop treats errors after stop as a normal exit.
         self._sock.close()
+        deadline = time.monotonic() + JOIN_TIMEOUT_SECONDS
+        self._thread.join(max(0.0, deadline - time.monotonic()))
+        with self._handlers_lock:
+            handlers = list(self._handlers)
+            self._handlers.clear()
+        for t in handlers:
+            t.join(max(0.0, deadline - time.monotonic()))
         self._sock = self._thread = self._stop_event = None
 
     def _accept_loop(self, sock, stop_event):
@@ -67,7 +77,11 @@ class ChatServer:
                 self._on_error(f"Error accepting client: {e}")
                 stop_event.wait(0.1)  # avoid a hot spin on a persistent error
                 continue
-            threading.Thread(target=self._handle, args=(conn, addr), daemon=True).start()
+            t = threading.Thread(target=self._handle, args=(conn, addr), daemon=True)
+            with self._handlers_lock:
+                self._handlers = [h for h in self._handlers if h.is_alive()]
+                self._handlers.append(t)
+            t.start()
 
     def _handle(self, conn, addr):
         try:

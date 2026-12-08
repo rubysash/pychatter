@@ -114,3 +114,47 @@ def test_accept_error_does_not_stop_server(inbox, monkeypatch):
         assert s.is_running
     finally:
         s.stop()
+
+
+def test_start_out_of_range_port_raises_and_closes(make_server, monkeypatch):
+    created = []
+    real_socket = socket.socket
+
+    def tracking(*a, **kw):
+        s = real_socket(*a, **kw)
+        created.append(s)
+        return s
+
+    monkeypatch.setattr(socket, "socket", tracking)
+    s = make_server()
+    with pytest.raises(OverflowError):
+        s.start(70000)
+    assert created and all(c.fileno() == -1 for c in created)
+    assert not s.is_running
+
+
+def test_stop_returns_quickly(make_server):
+    s = make_server()
+    s.start(0)
+    time.sleep(0.1)
+    t0 = time.monotonic()
+    s.stop()
+    assert time.monotonic() - t0 < 0.2
+
+
+def test_stop_waits_for_in_flight_handler(make_server, inbox):
+    s = make_server()
+    port = s.start(0)
+    client = socket.create_connection(("127.0.0.1", port))
+    client.sendall(b"par")
+    time.sleep(0.2)  # handler is now blocked in recv
+
+    def finish():
+        time.sleep(0.5)
+        client.sendall(b"tial")
+        client.close()
+
+    import threading
+    threading.Thread(target=finish, daemon=True).start()
+    s.stop()
+    assert inbox.get_nowait() == "partial"
