@@ -102,7 +102,8 @@ def test_accept_error_does_not_stop_server(inbox, monkeypatch):
 
     # Swap only the name used inside chatter.network, not the global socket module.
     fake = types.SimpleNamespace(
-        socket=FlakySocket, AF_INET=socket.AF_INET, SOCK_STREAM=socket.SOCK_STREAM,
+        socket=FlakySocket, AF_INET=socket.AF_INET, AF_INET6=socket.AF_INET6,
+        IPPROTO_IPV6=socket.IPPROTO_IPV6, IPV6_V6ONLY=socket.IPV6_V6ONLY, SOCK_STREAM=socket.SOCK_STREAM,
         timeout=socket.timeout, create_connection=socket.create_connection)
     monkeypatch.setattr("chatter.network.socket", fake)
     errors = queue.Queue()
@@ -158,3 +159,105 @@ def test_stop_waits_for_in_flight_handler(make_server, inbox):
     threading.Thread(target=finish, daemon=True).start()
     s.stop()
     assert inbox.get_nowait() == b"partial"
+
+
+def _has_ipv6():
+    """True only if an IPv6 loopback connection really works (some hosts block it)."""
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+            probe.listen(1)
+            socket.create_connection(("::1", probe.getsockname()[1]), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
+needs_ipv6 = pytest.mark.skipif(not _has_ipv6(), reason="no IPv6 on this machine")
+
+
+def _addr_server(make_server_cls=ChatServer):
+    seen = queue.Queue()
+    return make_server_cls(lambda ip, port, data: seen.put((ip, data)), lambda t: None), seen
+
+
+def test_ipv4_sender_normalized():
+    s, seen = _addr_server()
+    try:
+        port = s.start(0)
+        send_message("127.0.0.1", port, b"hi")
+        assert seen.get(timeout=5) == ("127.0.0.1", b"hi")
+    finally:
+        s.stop()
+
+
+@needs_ipv6
+def test_ipv6_loopback():
+    s, seen = _addr_server()
+    try:
+        port = s.start(0)
+        assert s.ipv6 is True
+        send_message("::1", port, b"hi6")
+        assert seen.get(timeout=5) == ("::1", b"hi6")
+    finally:
+        s.stop()
+
+
+def test_falls_back_to_ipv4(monkeypatch):
+    real_socket = socket.socket
+
+    def no_v6(family=-1, *a, **kw):
+        if family == socket.AF_INET6:
+            raise OSError("no ipv6")
+        return real_socket(family, *a, **kw)
+
+    monkeypatch.setattr(socket, "socket", no_v6)
+    s, seen = _addr_server()
+    try:
+        port = s.start(0)
+        assert s.ipv6 is False
+        send_message("127.0.0.1", port, b"v4")
+        assert seen.get(timeout=5) == ("127.0.0.1", b"v4")
+    finally:
+        s.stop()
+
+
+def test_busy_port_still_raises():
+    a, _ = _addr_server()
+    b, _ = _addr_server()
+    try:
+        port = a.start(0)
+        with pytest.raises(OSError):
+            b.start(port)
+        assert not b.is_running
+    finally:
+        a.stop()
+
+
+def test_busy_port_raises_on_ipv4_fallback(monkeypatch):
+    real_socket = socket.socket
+
+    def no_v6(family=-1, *a, **kw):
+        if family == socket.AF_INET6:
+            raise OSError("no ipv6")
+        return real_socket(family, *a, **kw)
+
+    monkeypatch.setattr(socket, "socket", no_v6)
+    a, _ = _addr_server()
+    b, _ = _addr_server()
+    try:
+        port = a.start(0)
+        with pytest.raises(OSError):
+            b.start(port)
+    finally:
+        a.stop()
+
+
+def test_send_message_returns_peer_ip():
+    s, _ = _addr_server()
+    try:
+        port = s.start(0)
+        assert send_message("127.0.0.1", port, b"x") == "127.0.0.1"
+        assert send_message("localhost", port, b"x") in ("127.0.0.1", "::1")
+    finally:
+        s.stop()

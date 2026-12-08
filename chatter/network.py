@@ -1,18 +1,32 @@
 """TCP transport: one connection per message, raw bytes, sender closes."""
+import errno
 import socket
 import threading
 import time
 from collections.abc import Callable
 
+from chatter.address import normalize_address
+
 ACCEPT_POLL_SECONDS = 0.5
 READ_TIMEOUT_SECONDS = 10.0
 JOIN_TIMEOUT_SECONDS = 2.0
+_ADDR_IN_USE = {errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE), 10048}
 
 
-def send_message(ip: str, port: int, data: bytes, timeout: float = 5.0) -> None:
-    """Send one message. Raises OSError on failure (including timeout)."""
-    with socket.create_connection((ip, port), timeout=timeout) as conn:
+def _normalized(ip: str) -> str:
+    try:
+        return normalize_address(ip)
+    except ValueError:
+        return ip
+
+
+def send_message(host: str, port: int, data: bytes, timeout: float = 5.0) -> str:
+    """Send one message; return the (normalized) IP actually connected to.
+    Raises OSError on failure (including timeout)."""
+    with socket.create_connection((host, port), timeout=timeout) as conn:
+        peer = conn.getpeername()[0]
         conn.sendall(data)
+    return _normalized(peer)
 
 
 class ChatServer:
@@ -25,6 +39,7 @@ class ChatServer:
         self._stop_event = None
         self._handlers = []
         self._handlers_lock = threading.Lock()
+        self.ipv6 = False  # True while listening dual-stack
 
     @property
     def is_running(self) -> bool:
@@ -34,21 +49,48 @@ class ChatServer:
         """Bind synchronously and return the bound port. Raises OSError if busy."""
         if self.is_running:
             raise OSError("Server is already running")
-        # No SO_REUSEADDR: on Windows it would allow double binds.
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock, ipv6 = self._bind(port)
         try:
-            sock.bind(("0.0.0.0", port))
             sock.listen(10)
             sock.settimeout(ACCEPT_POLL_SECONDS)
         except (OSError, OverflowError):
             sock.close()
             raise
         self._sock = sock
+        self.ipv6 = ipv6
         self._stop_event = threading.Event()
         self._thread = threading.Thread(
             target=self._accept_loop, args=(sock, self._stop_event), daemon=True)
         self._thread.start()
         return sock.getsockname()[1]
+
+    @staticmethod
+    def _bind(port: int):
+        """Bind dual-stack `::`; fall back to IPv4 unless the port is busy.
+        Returns (socket, is_ipv6). No SO_REUSEADDR: on Windows it would allow double binds."""
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                # Windows lets a `::` bind coexist with an IPv4 listener on the same
+                # port; exclusive use makes that clash report "address in use".
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind(("::", port))
+            return sock, True
+        except (OSError, AttributeError, OverflowError) as e:
+            if sock is not None:
+                sock.close()
+            if isinstance(e, OverflowError) or (
+                    isinstance(e, OSError) and e.errno in _ADDR_IN_USE):
+                raise
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("0.0.0.0", port))
+        except (OSError, OverflowError):
+            sock.close()
+            raise
+        return sock, False
 
     def stop(self) -> None:
         if not self.is_running:
@@ -95,6 +137,6 @@ class ChatServer:
                     chunks.append(chunk)
             data = b"".join(chunks)
             if data:
-                self._on_message(addr[0], addr[1], data)
+                self._on_message(_normalized(addr[0]), addr[1], data)
         except Exception as e:
             self._on_error(f"Error handling client {addr}: {e}")
