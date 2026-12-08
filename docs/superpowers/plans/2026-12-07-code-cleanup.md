@@ -66,6 +66,9 @@
 - **R9** (Task 5): `MessageInput` owns the input row (Text, scrollbar, Send, hint) and exposes `submit()`. `on_send` returning False keeps the text.
 - **R10** (Task 6): `LogView.limit` (default 100) becomes 500 when the scrollbar is released near the top and calls `on_need_more()`. Callers query with `log_view.limit` and reset it to 100 when the filter changes.
 - **R11** (Task 7): `ChatApp.close()` cancels its `after()` loops, stops the server and unbinds its root bindings. `main()` and tests call it.
+- **R12** (Task 7): Add Connection stops after a "Database Error" instead of also showing "Success".
+- **R13** (Task 7): `app.py` was trimmed to about 300 lines by extracting classes rather than accepting about 400.
+- **R14** (Task 8): Task 8 also fixes the leftover `network.py` items: close the socket on `OverflowError`; close before joining in `stop()`; join live handler threads with a bounded timeout.
 - **Testing note** (Task 5): `tk_root` is session-scoped. Tests must clean up any root bindings, grid configuration and `after()` callbacks they create.
 
 ## Target Layout
@@ -244,7 +247,7 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
 - Produces: `class ChatApp(root: tb.Window, store: ChatStore, sounds: Sounds)` with public attributes `root`, `main_frame` (the one `ttk.Frame` holding all UI, gridded at row 0, column 0 of `root`; the lock-screen plan depends on it), `store` and `server`. Methods: `send(text: str) -> None`, `add_connection(ip: str, port_text: str, color: str) -> None`, `delete_selected_connection() -> None`, `set_connection_color(key: str, color: str) -> None`, `select_log_filter(key: str | None) -> None` (None means all messages), `toggle_server() -> None` and `refresh() -> None`. Also `pychatter.main() -> None`.
 - Threading rule: server and send threads only call `self.events.put(...)`. `_drain_events()` runs every 100 ms on the Tk thread and handles `("received", Message)`, `("sent", Message)`, `("send_failed", target, error)` and `("server_error", text)`. One `_poll()` loop (1000 ms) starts in `__init__` and nowhere else (F5).
 
-- [ ] **Step 1: Write the failing tests** (in `tk_root` with a temp `store` and a stub `Sounds` that records `play` calls):
+- [x] **Step 1: Write the failing tests** (in `tk_root` with a temp `store` and a stub `Sounds` that records `play` calls):
   - `test_builds_and_shows_all_messages`: the heading reads `"Logs for: All Messages"`.
   - `test_received_message_saved_logged_and_plays_received`: start the server on port 0 and send to it with `send_message`, then pump `root.update()` until the message is in the log (2 s max); the DB has it with `direction == "in"` and sounds recorded `"received"` (F7).
   - `test_send_does_not_block_ui`: monkeypatch `chatter.app.send_message` to sleep 2 s; `app.send("x")` returns in under 0.2 s and `("sent", …)` arrives later.
@@ -255,15 +258,19 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
   - `test_click_selected_again_shows_all`.
   - `test_enter_in_ip_field_adds_connection_not_send`.
   - `test_main_frame_contains_all_ui`: every widget except `root` is a descendant of `main_frame`.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement `ChatApp`**: split building into `_build_connections_panel`, `_build_log_panel`, `_build_server_group` and `_build_connection_group` (each under 40 lines). Move title flashing in as methods. Delete the dead `flash_taskbar` and `stop_flashing_taskbar` (F12).
-- [ ] **Step 4: Rewrite `pychatter.py`** as `main()`: create the store, run `init_schema()`, repair unreadable connection colors (today's `ensure_connection_colors` logic as `ChatApp._repair_colors()`), create `Sounds`, build `ChatApp` and run `mainloop()`, with `sounds.close()` and `server.stop()` in `finally`. No blanket `except` (F16).
-- [ ] **Step 5: Run** the suite, then launch the app and compare it with the v1.1.0 screenshot. Expected: PASS, and it looks the same.
-- [ ] **Step 6: Commit** `refactor: ChatApp class; thread-safe event queue; single poll loop`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement `ChatApp`**: split building into `_build_connections_panel`, `_build_log_panel`, `_build_server_group` and `_build_connection_group` (each under 40 lines). Move title flashing in as methods. Delete the dead `flash_taskbar` and `stop_flashing_taskbar` (F12).
+- [x] **Step 4: Rewrite `pychatter.py`** as `main()`: create the store, run `init_schema()`, repair unreadable connection colors (today's `ensure_connection_colors` logic as `ChatApp._repair_colors()`), create `Sounds`, build `ChatApp` and run `mainloop()`, with `sounds.close()` and `server.stop()` in `finally`. No blanket `except` (F16).
+- [x] **Step 5: Run** the suite, then launch the app and compare it with the v1.1.0 screenshot. Expected: PASS, and it looks the same.
+- [x] **Step 6: Commit** `refactor: ChatApp class; thread-safe event queue; single poll loop`
+
+> **Done:** `4b4ae59`, `9bbd842`. 90 tests passing. `pychatter.py` is now `main()` only. Ruling R13 split `ChatApp` (309 lines) into `connection_list.py`, `connection_form.py`, `server_panel.py`, `title_flasher.py` and `messaging.py` (event queue and send threads). Added beyond the plan: `close()` waits for in-flight sends and saves every queued message, so nothing is lost at shutdown (found in review). Tab order and widget geometry match v1.1.0 exactly. Ruling R12: Add Connection no longer shows "Success" after a database error.
 
 ### Task 8: Repo hygiene and release
 
-**Files:** Move tools into `tools/`; delete `testcolors.py`; create `pyproject.toml`; modify `README.md`, `requirements.txt` and `chatter/config.py`.
+**Files:** Move tools into `tools/`; delete `testcolors.py`; extend `pyproject.toml` (created in Task 3); modify `README.md`, `requirements.txt`, `chatter/config.py`, `chatter/network.py` (R14) and `tests/test_network.py`.
+
+- [ ] **Step 0 (R14):** In `chatter/network.py`, close the socket on `OverflowError` in `start()`; close the listening socket before joining in `stop()`; track handler threads and join them in `stop()` with a bounded timeout (≤ the 10 s read timeout; 2 s is enough). Add tests: `test_start_out_of_range_port_raises_and_closes`, `test_stop_returns_quickly` (< 0.2 s), `test_stop_waits_for_in_flight_handler` (a slow raw-socket client that finishes its message within the join timeout is delivered).
 
 - [ ] **Step 1:** `git mv` `db_dumper.py`, `db_manager.py`, `make_wavs.py`, `sound_presets_wavemaker.py` and `makebase64.py` into `tools/`; fix any paths they assume; add a one-line docstring to `db_manager.py`: "Experimental, not used by the app; AES-CBC without authentication; see README Todo: encryption" (F15).
 - [ ] **Step 2:** Remove `numpy` and `colorama` from `requirements.txt` (they're tools-only and already in dev).
