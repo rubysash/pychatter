@@ -1,3 +1,4 @@
+import gc
 import os
 from tkinter import messagebox
 
@@ -46,6 +47,11 @@ def tk_root(_tk_session_root):
     root.unbind("<Return>")
     root.withdraw()
     root.update_idletasks()
+    # Destroyed widgets sit in reference cycles holding Fonts/Variables whose
+    # __del__ calls Tcl. Collect them here, on the main thread: if a later
+    # automatic collection runs them on a worker thread (e.g. a ChatServer
+    # accept thread) while no mainloop runs, each Tcl call stalls ~1 s.
+    gc.collect()
 
 
 def pytest_collection_modifyitems(config, items):
