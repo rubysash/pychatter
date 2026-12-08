@@ -16,7 +16,10 @@ import pygame
 
 # Import the config file
 from chatter.config import (
-    APP_TITLE, CONNECTION_COLORS, DB_PATH, DEFAULT_PORT, LOG_BG, UI_COLORS, WCAG_AA, WCAG_AAA,
+    APP_TITLE, CONNECTION_COLORS, DB_PATH, DEFAULT_PORT, LOG_BG, UI_COLORS,
+)
+from chatter.colors import (
+    color_name_for, color_option_label, is_readable, is_valid_hex, next_unused_color,
 )
 from chatter.storage import ChatStore, Message
 
@@ -41,46 +44,13 @@ server_active = False
 latest_log_timestamp = None
 
 # Colors
+def next_free_color():
+    """Next palette color no saved connection uses yet."""
+    return next_unused_color(c.color for c in store.connections())
+
 def fetch_connection_colors():
     """Map 'ip:port' to its assigned color."""
     return store.connection_colors()
-
-def relative_luminance(hex_color):
-    """WCAG 2.x relative luminance of a #RRGGBB color."""
-    h = hex_color.lstrip("#")
-    channels = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
-    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
-    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
-def contrast_ratio(fg, bg=LOG_BG):
-    """WCAG 2.x contrast ratio between two #RRGGBB colors (1.0 - 21.0)."""
-    lighter, darker = sorted((relative_luminance(fg), relative_luminance(bg)), reverse=True)
-    return (lighter + 0.05) / (darker + 0.05)
-
-def is_valid_hex(color):
-    return bool(color) and re.fullmatch(r"#[0-9a-fA-F]{6}", color) is not None
-
-def color_option_label(name, hex_color):
-    """Menu label for a palette color, showing its WCAG contrast rating."""
-    ratio = contrast_ratio(hex_color)
-    level = "AAA" if ratio >= WCAG_AAA else "AA"
-    return f"{name}  ({ratio:.1f}:1 {level})"
-
-def color_name_for(hex_color):
-    for name, value in CONNECTION_COLORS.items():
-        if value.lower() == (hex_color or "").lower():
-            return name
-    return hex_color
-
-def next_unused_color():
-    """Return the hex of the first palette color no saved connection uses yet."""
-    used = {(c.color or "").lower() for c in store.connections()}
-    for value in CONNECTION_COLORS.values():
-        if value.lower() not in used:
-            return value
-    # Everything is taken: cycle through the palette
-    palette = list(CONNECTION_COLORS.values())
-    return palette[len(used) % len(palette)]
 
 def ensure_connection_colors():
     """
@@ -89,9 +59,9 @@ def ensure_connection_colors():
     background are given the next unused palette color.
     """
     for c in store.connections():
-        if is_valid_hex(c.color) and contrast_ratio(c.color) >= WCAG_AA:
+        if is_readable(c.color):
             continue
-        save_connection(c.ip, c.port, next_unused_color())
+        save_connection(c.ip, c.port, next_free_color())
 
 def setup_color_menu(connections_listbox, log_text, current_log_label, custom_dropdown):
     """
@@ -308,7 +278,7 @@ def save_connection(ip, port, color=None):
     An invalid color falls back to a palette name or the next unused palette color.
     """
     if not is_valid_hex(color):
-        color = CONNECTION_COLORS.get(color) or next_unused_color()
+        color = CONNECTION_COLORS.get(color) or next_free_color()
     try:
         store.save_connection(ip, port, color)
     except sqlite3.Error as e:
@@ -722,7 +692,7 @@ def add_connection(ip_entry, port_entry, color_var, connections_listbox, ip_drop
     selected_connection.set(f"{ip}:{port}")  # Ready to send to the new connection
     ip_entry.delete(0, "end")
     port_entry.delete(0, "end")
-    color_var.set(next_unused_color())  # Suggest a fresh color for the next one
+    color_var.set(next_free_color())  # Suggest a fresh color for the next one
     messagebox.showinfo("Success", f"Connection {ip}:{port} added successfully.")
 
 def create_color_picker(parent, color_var):
@@ -1073,7 +1043,7 @@ def create_gui():
     port_entry.grid(row=1, column=3, pady=5, sticky="w")
 
     ttk.Label(conn_group, text="Color:").grid(row=1, column=4, padx=(10, 5), pady=5, sticky="w")
-    new_color_var = tk.StringVar(app, value=next_unused_color())
+    new_color_var = tk.StringVar(app, value=next_free_color())
     color_picker = create_color_picker(conn_group, new_color_var)
     color_picker.grid(row=1, column=5, pady=5, sticky="w")
 
