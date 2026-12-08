@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+pyvenv.cfg
+
+# Local data - never publish
+*.db
+*.sqlite
+*.sqlite3
+.env
+
+# Generated / temp audio (sent.wav and received.wav are tracked; app needs them)
+temp_sound.wav
+alert.wav
+alert.base64
+
+# Local launcher
+start.bat

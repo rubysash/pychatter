@@ -1,0 +1,326 @@
+{
+    "Crystal": {
+        "attack": {
+            "frequency": 3000,
+            "amplitude": 0.5,
+            "harmonic_freq": 4500,
+            "harmonic_amp": 0.4,
+            "duration": 0.01
+        },
+        "sustain": {
+            "frequency": 2500,
+            "amplitude": 0.4,
+            "harmonic_freq": 3800,
+            "harmonic_amp": 0.3,
+            "duration": 0.04
+        },
+        "decay": {
+            "frequency": 2000,
+            "amplitude": 0.3,
+            "harmonic_freq": 3000,
+            "harmonic_amp": 0.2,
+            "duration": 0.15
+        },
+        "effects": {
+            "reverb_amount": 0.5,
+            "reverb_decay": 1.0
+        }
+    },
+    "Muted Thump": {
+        "attack": {
+            "frequency": 400,
+            "amplitude": 0.7,
+            "harmonic_freq": 600,
+            "harmonic_amp": 0.2,
+            "duration": 0.01
+        },
+        "sustain": {
+            "frequency": 300,
+            "amplitude": 0.6,
+            "harmonic_freq": 450,
+            "harmonic_amp": 0.15,
+            "duration": 0.03
+        },
+        "decay": {
+            "frequency": 200,
+            "amplitude": 0.4,
+            "harmonic_freq": 300,
+            "harmonic_amp": 0.1,
+            "duration": 0.06
+        },
+        "effects": {
+            "reverb_amount": 0.2,
+            "reverb_decay": 0.3
+        }
+    },
+    "Metallic Ping": {
+        "attack": {
+            "frequency": 1800,
+            "amplitude": 0.8,
+            "harmonic_freq": 3600,
+            "harmonic_amp": 0.6,
+            "duration": 0.008
+        },
+        "sustain": {
+            "frequency": 1500,
+            "amplitude": 0.6,
+            "harmonic_freq": 3000,
+            "harmonic_amp": 0.4,
+            "duration": 0.02
+        },
+        "decay": {
+            "frequency": 1200,
+            "amplitude": 0.3,
+            "harmonic_freq": 2400,
+            "harmonic_amp": 0.2,
+            "duration": 0.1
+        },
+        "effects": {
+            "reverb_amount": 0.4,
+            "reverb_decay": 0.8
+        }
+    },
+    "Deep Bass": {
+        "attack": {
+            "frequency": 80,
+            "amplitude": 0.9,
+            "harmonic_freq": 160,
+            "harmonic_amp": 0.3,
+            "duration": 0.015
+        },
+        "sustain": {
+            "frequency": 60,
+            "amplitude": 0.8,
+            "harmonic_freq": 120,
+            "harmonic_amp": 0.2,
+            "duration": 0.05
+        },
+        "decay": {
+            "frequency": 40,
+            "amplitude": 0.6,
+            "harmonic_freq": 80,
+            "harmonic_amp": 0.1,
+            "duration": 0.2
+        },
+        "effects": {
+            "reverb_amount": 0.3,
+            "reverb_decay": 0.6
+        }
+    },
+    "Wooden Block": {
+        "attack": {
+            "frequency": 800,
+            "amplitude": 0.95,
+            "harmonic_freq": 1200,
+            "harmonic_amp": 0.4,
+            "duration": 0.005
+        },
+        "sustain": {
+            "frequency": 600,
+            "amplitude": 0.7,
+            "harmonic_freq": 900,
+            "harmonic_amp": 0.3,
+            "duration": 0.01
+        },
+        "decay": {
+            "frequency": 400,
+            "amplitude": 0.4,
+            "harmonic_freq": 600,
+            "harmonic_amp": 0.2,
+            "duration": 0.04
+        },
+        "effects": {
+            "reverb_amount": 0.1,
+            "reverb_decay": 0.2
+        }
+    },
+    "Glass Chime": {
+        "attack": {
+            "frequency": 2200,
+            "amplitude": 0.7,
+            "harmonic_freq": 4400,
+            "harmonic_amp": 0.5,
+            "duration": 0.006
+        },
+        "sustain": {
+            "frequency": 2000,
+            "amplitude": 0.5,
+            "harmonic_freq": 4000,
+            "harmonic_amp": 0.4,
+            "duration": 0.03
+        },
+        "decay": {
+            "frequency": 1800,
+            "amplitude": 0.3,
+            "harmonic_freq": 3600,
+            "harmonic_amp": 0.2,
+            "duration": 0.18
+        },
+        "effects": {
+            "reverb_amount": 0.6,
+            "reverb_decay": 1.2
+        }
+    },
+    "Rubber Band": {
+        "attack": {
+            "frequency": 300,
+            "amplitude": 0.85,
+            "harmonic_freq": 900,
+            "harmonic_amp": 0.3,
+            "duration": 0.012
+        },
+        "sustain": {
+            "frequency": 250,
+            "amplitude": 0.7,
+            "harmonic_freq": 750,
+            "harmonic_amp": 0.25,
+            "duration": 0.025
+        },
+        "decay": {
+            "frequency": 200,
+            "amplitude": 0.5,
+            "harmonic_freq": 600,
+            "harmonic_amp": 0.15,
+            "duration": 0.08
+        },
+        "effects": {
+            "reverb_amount": 0.2,
+            "reverb_decay": 0.4
+        }
+    },
+        "Wind Whistle": {
+            "attack": {
+                "frequency": 1200,
+                "amplitude": 0.4,
+                "harmonic_freq": 2400,
+                "harmonic_amp": 0.6,
+                "duration": 0.03
+            },
+            "sustain": {
+                "frequency": 1400,
+                "amplitude": 0.5,
+                "harmonic_freq": 2800,
+                "harmonic_amp": 0.5,
+                "duration": 0.08
+            },
+            "decay": {
+                "frequency": 1000,
+                "amplitude": 0.3,
+                "harmonic_freq": 2000,
+                "harmonic_amp": 0.4,
+                "duration": 0.15
+            },
+            "effects": {
+                "reverb_amount": 0.7,
+                "reverb_decay": 1.5
+            }
+        },
+        "Digital Blip": {
+            "attack": {
+                "frequency": 4000,
+                "amplitude": 0.6,
+                "harmonic_freq": 8000,
+                "harmonic_amp": 0.3,
+                "duration": 0.004
+            },
+            "sustain": {
+                "frequency": 3800,
+                "amplitude": 0.5,
+                "harmonic_freq": 7600,
+                "harmonic_amp": 0.2,
+                "duration": 0.008
+            },
+            "decay": {
+                "frequency": 3500,
+                "amplitude": 0.3,
+                "harmonic_freq": 7000,
+                "harmonic_amp": 0.1,
+                "duration": 0.015
+            },
+            "effects": {
+                "reverb_amount": 0.15,
+                "reverb_decay": 0.2
+            }
+        },
+        "Submarine Ping": {
+            "attack": {
+                "frequency": 150,
+                "amplitude": 0.8,
+                "harmonic_freq": 450,
+                "harmonic_amp": 0.4,
+                "duration": 0.02
+            },
+            "sustain": {
+                "frequency": 140,
+                "amplitude": 0.7,
+                "harmonic_freq": 420,
+                "harmonic_amp": 0.3,
+                "duration": 0.1
+            },
+            "decay": {
+                "frequency": 120,
+                "amplitude": 0.5,
+                "harmonic_freq": 360,
+                "harmonic_amp": 0.2,
+                "duration": 0.3
+            },
+            "effects": {
+                "reverb_amount": 0.8,
+                "reverb_decay": 2.0
+            }
+        },
+        "Bubble Pop": {
+            "attack": {
+                "frequency": 2500,
+                "amplitude": 0.9,
+                "harmonic_freq": 5000,
+                "harmonic_amp": 0.2,
+                "duration": 0.003
+            },
+            "sustain": {
+                "frequency": 1800,
+                "amplitude": 0.6,
+                "harmonic_freq": 3600,
+                "harmonic_amp": 0.15,
+                "duration": 0.015
+            },
+            "decay": {
+                "frequency": 800,
+                "amplitude": 0.3,
+                "harmonic_freq": 1600,
+                "harmonic_amp": 0.1,
+                "duration": 0.05
+            },
+            "effects": {
+                "reverb_amount": 0.3,
+                "reverb_decay": 0.4
+            }
+        },
+        "Electric Hum": {
+            "attack": {
+                "frequency": 100,
+                "amplitude": 0.5,
+                "harmonic_freq": 200,
+                "harmonic_amp": 0.7,
+                "duration": 0.025
+            },
+            "sustain": {
+                "frequency": 100,
+                "amplitude": 0.5,
+                "harmonic_freq": 300,
+                "harmonic_amp": 0.6,
+                "duration": 0.1
+            },
+            "decay": {
+                "frequency": 95,
+                "amplitude": 0.4,
+                "harmonic_freq": 285,
+                "harmonic_amp": 0.5,
+                "duration": 0.2
+            },
+            "effects": {
+                "reverb_amount": 0.4,
+                "reverb_decay": 0.9
+            }
+        }
+    }
