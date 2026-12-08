@@ -62,9 +62,11 @@ class ChatServer:
             except socket.timeout:
                 continue
             except OSError as e:
-                if not stop_event.is_set():
-                    self._on_error(f"Error accepting client: {e}")
-                return
+                if stop_event.is_set():
+                    return
+                self._on_error(f"Error accepting client: {e}")
+                stop_event.wait(0.1)  # avoid a hot spin on a persistent error
+                continue
             threading.Thread(target=self._handle, args=(conn, addr), daemon=True).start()
 
     def _handle(self, conn, addr):

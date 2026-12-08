@@ -1,6 +1,7 @@
 import queue
 import socket
 import time
+import types
 
 import pytest
 
@@ -86,3 +87,30 @@ def test_send_to_closed_port_raises_fast():
     with pytest.raises(OSError):
         send_message("127.0.0.1", port, "x", timeout=1)
     assert time.monotonic() - t < 2
+
+
+def test_accept_error_does_not_stop_server(inbox, monkeypatch):
+    state = {"raised": False}
+
+    class FlakySocket(socket.socket):
+        def accept(self):
+            if not state["raised"]:
+                state["raised"] = True
+                raise ConnectionResetError("reset")
+            return super().accept()
+
+    # Swap only the name used inside chatter.network, not the global socket module.
+    fake = types.SimpleNamespace(
+        socket=FlakySocket, AF_INET=socket.AF_INET, SOCK_STREAM=socket.SOCK_STREAM,
+        timeout=socket.timeout, create_connection=socket.create_connection)
+    monkeypatch.setattr("chatter.network.socket", fake)
+    errors = queue.Queue()
+    s = ChatServer(lambda ip, port, text: inbox.put(text), errors.put)
+    try:
+        port = s.start(0)
+        assert "Error accepting client" in errors.get(timeout=5)
+        send_message("127.0.0.1", port, "still alive")
+        assert recv(inbox) == ["still alive"]
+        assert s.is_running
+    finally:
+        s.stop()
