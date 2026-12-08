@@ -8,11 +8,11 @@
 
 **Tech Stack:** Python 3.13, tkinter + ttkbootstrap, `hashlib.scrypt` and `hmac.compare_digest` (stdlib, so no new dependency), pytest.
 
-**Spec:** User request, 2026-12-07: *"a locking display screen that hides everything unless you enter a password."* The request leaves the choices under **Decisions** open; those are defaults to confirm before execution.
+**Spec:** User request, 2026-12-07: *"a locking display screen that hides everything unless you enter a password."* The choices under **Decisions** were approved on 2026-12-07.
 
 **Prerequisite:** `docs/superpowers/plans/2026-12-07-code-cleanup.md` is merged. This plan uses `ChatStore.get_setting/set_setting`, `ChatApp.main_frame`, `ChatApp.root` and the `tk_root`/`store` test fixtures from it.
 
-## Decisions (confirm before executing)
+## Decisions (approved by the user 2026-12-07)
 
 - **D1, privacy screen, not encryption:** the lock hides the UI. `chat_app.db` stays readable on disk by anyone with file access. Encryption remains a separate project (README Todo).
 - **D2, password required:** the first launch after upgrading shows "Create a lock password" (password plus confirm, at least 8 characters) before any chat content. There's no skip.

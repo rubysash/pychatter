@@ -10,7 +10,9 @@
 
 **Spec:** User request, 2026-12-07: *"review the code for slop, errors, bloat, huge functions, bizarre and hard to manage class/definition/variables _helpers etc so the code is cleaned up and more professional."* The review's results are the **Findings** section below; every finding maps to a task.
 
-**Prerequisite:** The v1.1.0 UI work (colors, layout, delete connection, Enter to send) is committed, so this refactor starts from a clean tree.
+**Prerequisite:** ✅ Done. The v1.1.0 UI work is committed (`44558f6`); the work runs on branch `cleanup-and-lock`.
+
+**Status:** Approved 2026-12-07; running subagent-driven. Progress is ticked below as each task passes review.
 
 ## Global Constraints
 
@@ -50,6 +52,15 @@
 **Bloat:** unused `play_background_music`, `stop_background_music`, `set_volume`, `update_db_schema`, `latest_log_timestamp` and the `total_messages` query; `message_queue` threaded through 4 signatures; two queries in `fetch_and_display_logs` that both reduce to `WHERE ip = ?`; open/commit/close boilerplate copied into about 10 DB functions; scratch scripts (`testcolors.py`, `makebase64.py`) at the repo root.
 
 **Structure and naming:** a ~220-line `create_gui` full of closures; 7 globals mutated via `global`; one value called `custom_dropdown` / `ip_dropdown` / `custom_dropdown_var`; `selected_connection` meaning a StringVar in one function and a str in another; names that hide what they do (`log_callback` appends to the UI, `fetch_and_display_logs` does DB + rendering, `modified_poll_logs`); leftover comments ("# go boldly forth", "# Tag configuration remains the same...", "# Increased default limit", a duplicated "# Log controls").
+
+## Execution Rulings (pre-flight, 2026-12-07)
+
+- **R1:** If creating and destroying `tb.Window` across tests proves unstable (ttkbootstrap's Style is a singleton), `tk_root` becomes session-scoped with per-test cleanup.
+- **R2:** All DB writes happen on the Tk thread in `ChatApp._drain_events`; server and send threads only `events.put(...)`. Before Task 7, the code saves where it does today.
+- **R3:** `LogView` colors a line by exact `ip:port`, then by any saved color for that IP, then white (keeps v1.1.0's look for incoming ephemeral ports).
+- **R4:** `ChatApp` grids `main_frame` at root row 0, column 0, both with weight 1.
+- **R5:** `ChatApp.__init__` calls `self._repair_colors()`; `main()` doesn't call private methods.
+- **R6:** Ruff excludes `tools/` (`extend-exclude = ["tools"]`).
 
 ## Target Layout
 
