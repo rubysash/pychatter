@@ -37,9 +37,10 @@ address a connection.
   - `format_key(address, port) -> str`: `"[2001:db8::5]:6443"` for IPv6, `"host:6443"` otherwise.
   - `parse_key(key) -> (address, port)`: the inverse.
   - `is_ip(address) -> bool`.
-- Every existing `key.split(":")` (app.py, connections.py, log_view.py) uses `parse_key`.
+- ~~Every existing `key.split(":")` uses `parse_key`.~~ Superseded in the final review: keys are opaque and
+  those places use the connection's saved `(ip, port)` instead (see "Final review fixes").
 - The connections table keeps its `ip` column, now holding the normalized address (no schema change there).
-  Existing rows are already valid IPv4 addresses.
+  ~~Existing rows are already valid IPv4 addresses.~~ Rows saved by 2.3.1 and older were never validated.
 
 ### Receiving on IPv4 and IPv6
 - The server listens on both: an IPv6 socket bound to `::` with `IPV6_V6ONLY` off (dual stack). If the
@@ -77,7 +78,7 @@ address a connection.
 - Add Connection: the first field is labelled **"Address:"** (IP or hostname); a bad address shows
   "Enter an IP address (IPv4 or IPv6) or a hostname." The port field is unchanged.
 - The Connections list shows `host:port` / `[v6]:port` when there's no nickname; the log shows the nickname,
-  else the address; hovering shows the time and the sender IP (for a hostname contact: "from 73.1.2.3").
+  else the address; hovering shows the time and the sender IP (`time · ip`).
 - Help → How to Connect: "IP" becomes "IP or hostname"; your own addresses list includes global IPv6
   addresses as well as IPv4.
 - Help → Windows Firewall: Windows rules need IP addresses, not names; the field stays IP/range only and gets
@@ -116,6 +117,18 @@ address a connection.
    project), so the migration needs no vault and fills `peer` from the plain `ip` column.
 10. **Your IPv6 addresses** in How to Connect: global unicast only (no loopback, link-local `fe80::/10` or
     unique-local `fc00::/7`), with a note that they may change.
+
+### Final review fixes (controller rulings)
+- **Legacy rows stay usable, no data rewrite** (the stored-field AAD binds the raw `ip:port`). A connection
+  key is opaque: actions look up the saved `(ip, port)` (`Connections.endpoint(key)`), the key ring keeps
+  them on each entry, and `parse_key` is never called on a stored key. A legacy non-normalized hostname
+  (`MyPC`) is looked up by its normalized form (`mypc`); an address that doesn't normalize is never looked up.
+- `KeyRing.encode` raises `UnknownConnectionError` for a key not in the snapshot: plain text only for a
+  known connection without a password.
+- `Resolver.remember` (a send's connected IP) merges into a fresh entry without freshening it; a missing or
+  stale entry gets the IPs but stays stale.
+- An IPv6 sender matches a contact's IPv6 addresses (literal or resolved) on the /64 prefix.
+- Only a sealed frame triggers a lookup; plain text or junk from an unknown IP never does.
 
 ## Non-goals
 

@@ -106,12 +106,22 @@ destroys the history without revealing it.
   an optional **Nickname**, a color, then **Add** (or Enter in any of the fields). It is unavailable while
   the app is locked. Adding an existing address:port again updates its color, and its nickname if you
   typed one. A hostname and the IP it points to count as different connections.
-- **Hostnames** are looked up only when needed: when you send, and when a message arrives from an IP that
-  no connection matches (to see whether it is a hostname contact whose IP changed). Answers are kept for
-  10 minutes. Adding a connection looks nothing up, so a name that doesn't resolve yet is accepted.
+- **Hostnames** are looked up only when needed: when you send; when an encrypted message arrives from an IP
+  that no connection matches, or from a matched IP but opens with none of the matched passwords (to see
+  whether it is a hostname contact whose IP changed); and after **Set Password** (to open messages that
+  arrived before). Plain text or junk from an unknown IP (e.g. a port scanner) never causes a lookup.
+  Answers are kept for 10 minutes. Adding a connection looks nothing up, so a name that doesn't resolve yet
+  is accepted.
+- **IPv6** senders are matched to a contact by their /64 network prefix, not the exact address: Windows
+  sends from temporary privacy addresses that change. The password still proves who sent an encrypted
+  message. IPv6 has not yet been tested on a real network.
+- Connections saved by 2.3.1 or older whose address or port today's Add Connection would refuse (e.g.
+  `MyPC`, `my host`, port 70000) are kept as they are and still work: send, delete, rename, Set Password
+  and color. A name like `MyPC` is looked up as `mypc`; an address that isn't a valid name is never looked
+  up.
 - The Connections list, the "Logs for:" heading and the log show the nickname instead of the address (no
   nickname: the list shows `host:port` or `[ipv6]:port`, the log the address). Hover a name in the log for
-  the timestamp and the sender's IP (for a hostname contact, "from 73.1.2.3").
+  the timestamp and the IP the message came from.
 - **Search** box above the list: start typing (e.g. `77`) and after a second only the connections whose
   name contains it are left (`77something`, `1977Mustang`). Case doesn't matter; Escape clears it.
 - The first row, **All Logs Combined**, shows every connection's messages together.
@@ -179,9 +189,13 @@ then connect to. Relay mode (planned) will hide who you talk to from your own ne
 ## Changes in 2.4.0
 
 - **Hostnames and IPv6.** A connection's address can be an IPv4 address, an IPv6 address (written
-  `[addr]:port`) or a hostname. Hostnames are looked up only when you send and when a message arrives from
-  an IP no connection matches, and answers are kept for 10 minutes. Add Connection's first field is now
-  **Address:**.
+  `[addr]:port`) or a hostname. Hostnames are looked up only when needed (when you send, when an encrypted
+  message can't be matched or opened, and after Set Password), and answers are kept for 10 minutes. Add
+  Connection's first field is now **Address:**.
+- IPv6 senders are matched by their /64 prefix (Windows' temporary privacy addresses change); IPv6 has not
+  yet been tested on a real network.
+- Connections saved by older versions with an address or port Add Connection now refuses stay usable as
+  they are (send stays encrypted; delete, rename, Set Password and color work).
 - The server listens on IPv4 and IPv6 (it falls back to IPv4 only if IPv6 can't be set up).
 - Messages are filed under the contact (by address), so a hostname contact's history stays together when its
   IP changes. Existing databases are upgraded on startup.
