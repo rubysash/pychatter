@@ -80,6 +80,9 @@ destroys the history without revealing it.
 - **Search** box above the list: start typing (e.g. `77`) and after a second only the connections whose
   name contains it are left (`77something`, `1977Mustang`). Case doesn't matter; Escape clears it.
 - The first row, **All Logs Combined**, shows every connection's messages together.
+- **Width:** drag the divider between the Connections list and the chat to make the list wider or
+  narrower. The width is remembered. The list is never narrower than 150 pixels, and the divider stops before
+  the chat header (Delete Logs, Freeze, Lock, the badge and the server state) would be cut off.
 - **Right-click** a connection for **Rename…**, **Set Password…**, **Color** and **Delete Connection…**
   (its messages are kept).
 - **Passwords:** a connection with a password sends and receives encrypted messages. Agree on the password
@@ -114,6 +117,11 @@ destroys the history without revealing it.
 - **Log Font Size** and **Connections Font Size** (8-20).
 
 Your choices are saved in `chat_app.db` as soon as you pick them.
+
+## Changes in 2.3.0
+
+- A draggable divider between the Connections list and the chat sets how wide the list is; the width is
+  remembered. Shrinking the window narrows the list first, so the header stays whole.
 
 ## Changes in 2.2.0
 
