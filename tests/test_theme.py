@@ -4,9 +4,13 @@ from chatter.colors import contrast_ratio, mix, readable_on
 from chatter.config import CONNECTION_COLORS, DEFAULT_PORT, LOG_BG
 from chatter.theme import (
     DEFAULT_FONT_SIZE,
+    DEFAULT_LIST_PANE_WIDTH,
     DEFAULT_THEME,
     FONT_SIZES,
+    LIST_PANE_KEY,
     LOG_FONT_KEY,
+    MAX_LIST_PANE_WIDTH,
+    MIN_LIST_PANE_WIDTH,
     SERVER_PORT_KEY,
     THEME_KEY,
     THEMES,
@@ -72,6 +76,23 @@ def test_server_port_defaults_and_rejects_bad_values(store):
         prefs.server_port = 70000
     prefs.server_port = 7123
     assert store.get_setting(SERVER_PORT_KEY) == "7123"
+
+
+def test_list_pane_width_defaults_and_rejects_bad_values(store):
+    prefs = Preferences(store)
+    assert (LIST_PANE_KEY, DEFAULT_LIST_PANE_WIDTH, MIN_LIST_PANE_WIDTH) == ("list_pane_width", 230, 150)
+    assert prefs.list_pane_width == DEFAULT_LIST_PANE_WIDTH
+    for bad in ("abc", "-5", "", "149", str(MAX_LIST_PANE_WIDTH + 1), "99999", "1e9"):
+        store.set_setting(LIST_PANE_KEY, bad)
+        assert prefs.list_pane_width == DEFAULT_LIST_PANE_WIDTH, bad
+    for good in (MIN_LIST_PANE_WIDTH, 320, MAX_LIST_PANE_WIDTH):
+        prefs.list_pane_width = good
+        assert store.get_setting(LIST_PANE_KEY) == str(good)
+        assert Preferences(store).list_pane_width == good
+    for bad in (MIN_LIST_PANE_WIDTH - 1, -5, MAX_LIST_PANE_WIDTH + 1):
+        with pytest.raises(ValueError):
+            prefs.list_pane_width = bad
+    assert store.get_setting(LIST_PANE_KEY) == str(MAX_LIST_PANE_WIDTH)  # a rejected value is not saved
 
 
 def test_theme_list_has_dark_and_light():

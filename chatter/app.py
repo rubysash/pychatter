@@ -29,7 +29,14 @@ from chatter.server_control import ServerControl
 from chatter.server_dialog import ServerDialog, ServerStatusLabel
 from chatter.sound import Sounds
 from chatter.storage import ChatStore, Connection, Message
-from chatter.theme import Preferences, apply_theme, current_palette
+from chatter.theme import (
+    MAX_LIST_PANE_WIDTH,
+    MIN_LIST_PANE_WIDTH,
+    Preferences,
+    apply_theme,
+    current_palette,
+    frame_bg,
+)
 from chatter.title_flasher import TitleFlasher
 from chatter.widgets import MessageInput
 
@@ -41,6 +48,11 @@ TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # messaging.now()
 MAX_SEEN_AT = "9999-12-31 23:59:59"  # a sender ts too far ahead to format: never pruned
 SEND_JOIN_SECONDS = 5.0  # network.send_message's own timeout
 HEADING_FONT = ("Helvetica", 12, "bold")
+HEADING_PREFIX = "Logs for:"  # never cut, however far the divider is dragged right
+HEADER_PADY = (10, 5)  # above and below the heading rows
+SASH_WIDTH = 6  # the divider: wide enough to grab
+SASH_RELIEF = "raised"  # drawn in the theme's frame color, so only the relief shows it
+PANE_GAP = 2  # between each pane's content and the divider (2 + 6 + 2 = the old 10 px gap)
 LOCK_KEYS = ("<Control-l>", "<Control-L>")  # Caps Lock gives the capital
 ROOT_BINDINGS = ("<Return>", "<KP_Enter>", "<FocusIn>", *LOCK_KEYS)
 
@@ -92,18 +104,32 @@ class ChatApp:
         root.geometry("1000x800")
         root.minsize(940, 480)  # wide enough for the whole log header with "All Messages"
 
-        # Two columns sharing rows, so both sides line up:
-        #   row 0: "Connections" heading | "Logs for: ..." + log controls, badge, server status
-        #   row 1: connection list       | log + message input
+        # Two panes with a draggable divider between them (its position is saved):
+        #   Connections pane: "Connections" heading, connection list
+        #   chat pane:        "Logs for: ..." + log controls, badge, server status;
+        #                     log + message input
+        # The heading row is as tall in both panes, so the list and the log line up.
         # Adding a connection and the server live in the Settings menu.
         frame = self.main_frame = ttk.Frame(root)
         frame.grid(row=0, column=0, sticky="nsew")
         root.grid_rowconfigure(0, weight=1)
         root.grid_columnconfigure(0, weight=1)
-        frame.grid_rowconfigure(1, weight=1)
-        frame.grid_columnconfigure(1, weight=1)
-        self._build_connections_panel(frame)
-        self._build_log_panel(frame)
+        frame.grid_rowconfigure(0, weight=1)
+        frame.grid_columnconfigure(0, weight=1)
+        # tk.PanedWindow enforces each pane's minimum while dragging and when the
+        # window shrinks (the Connections pane gives way). Colored from the theme.
+        self.panes = tk.PanedWindow(frame, orient="horizontal", sashwidth=SASH_WIDTH,
+                                    sashrelief=SASH_RELIEF, borderwidth=0, opaqueresize=True,
+                                    bg=frame_bg())
+        self.panes.grid(row=0, column=0, sticky="nsew")
+        self._list_pane = ttk.Frame(self.panes)
+        self._chat_pane = ttk.Frame(self.panes)
+        self.panes.add(self._list_pane, width=self.prefs.list_pane_width, minsize=MIN_LIST_PANE_WIDTH,
+                       stretch="never")
+        self.panes.add(self._chat_pane, stretch="always")  # minsize: _update_chat_pane_min
+        self.panes.bind("<ButtonRelease-1>", self._on_divider_released)
+        self._build_connections_panel(frame, self._list_pane)
+        self._build_log_panel(frame, self._chat_pane)
         # Unlocked until main() calls lock.start(); locking closes any open dialog.
         self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all,
                                on_unlock=self._on_unlock, on_reset=self._on_reset)
@@ -114,19 +140,27 @@ class ChatApp:
         ])
         self._bind_keys()
 
-    def _build_connections_panel(self, frame: ttk.Frame) -> None:
+    # The widgets of both panes are children of main_frame, gridded into the panes
+    # (in_=pane), so the Tab order can cross the divider: Delete Logs, Freeze, Lock,
+    # then the list (focus order follows the widget tree, not the layout).
+    def _build_connections_panel(self, frame: ttk.Frame, pane: ttk.Frame) -> None:
         ttk.Label(frame, text="Connections", font=HEADING_FONT).grid(
-            row=0, column=0, padx=(10, 5), pady=(10, 5), sticky="w")
+            in_=pane, row=0, column=0, padx=(10, 0), pady=HEADER_PADY, sticky="w")
         self.connection_list = ConnectionList(frame, self.select_log_filter, self.set_connection_color,
                                               on_rename=self.rename_connection,
                                               on_delete=self.delete_connection,
                                               on_set_password=self.set_connection_password)
-        self.connection_list.grid(row=1, column=0, padx=(10, 5), sticky="nsew")
+        self.connection_list.grid(in_=pane, row=1, column=0, padx=(10, PANE_GAP), sticky="nsew")
+        pane.grid_rowconfigure(1, weight=1)
+        pane.grid_columnconfigure(0, weight=1)
 
-    def _build_log_panel(self, frame: ttk.Frame) -> None:
+    def _build_log_panel(self, frame: ttk.Frame, pane: ttk.Frame) -> None:
         header = ttk.Frame(frame)
-        header.grid(row=0, column=1, padx=(5, 10), pady=(10, 5), sticky="ew")
+        header.grid(in_=pane, row=0, column=0, padx=(PANE_GAP, 10), pady=HEADER_PADY, sticky="ew")
         header.lower(self.connection_list)  # Tab order: Delete Logs, Freeze, Lock, then the list
+        # The heading rows of both panes are as tall (the buttons set the height).
+        header.bind("<Configure>", lambda e: self._list_pane.grid_rowconfigure(
+            0, minsize=e.height + sum(HEADER_PADY)))
         # One row: the heading, then the controls, badge and server status, then a
         # spacer. When the window is too narrow only the heading column shrinks (the
         # heading text is cut); spare width goes to the spacer, so nothing moves right.
@@ -143,15 +177,57 @@ class ChatApp:
         self.server_status.grid(row=0, column=5, padx=(10, 0))
         header.grid_columnconfigure(0, weight=1)
         header.grid_columnconfigure(6, weight=1000)
+        # The badge and the server status change width with their text.
+        for widget in (self.badge, self.server_status):
+            widget.bind("<Configure>", self._update_chat_pane_min, add="+")
 
         body = ttk.Frame(frame)
-        body.grid(row=1, column=1, padx=(5, 10), sticky="nsew")
+        body.grid(in_=pane, row=1, column=0, padx=(PANE_GAP, 10), sticky="nsew")
+        pane.grid_rowconfigure(1, weight=1)
+        pane.grid_columnconfigure(0, weight=1)
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=1)
         self.log_view = LogView(body, self._on_log_ip_click, on_need_more=self.refresh)
         self.log_view.grid(row=0, column=0, sticky="nsew")
         self.message_input = MessageInput(body, self.send)
         self.message_input.grid(row=1, column=0, columnspan=2, pady=(8, 0), sticky="ew")
+
+    # The divider
+    def list_pane_width(self) -> int:
+        """The width of the Connections pane, left of the divider, in pixels."""
+        return self.panes.sash_coord(0)[0]
+
+    def set_list_pane_width(self, px: int) -> None:
+        """Move the divider so the Connections pane is `px` wide, as far as both panes'
+        minimums allow, and save the width."""
+        if self.panes.winfo_width() <= 1:  # never shown yet: Tk clamps it when it lays the panes out
+            width = max(MIN_LIST_PANE_WIDTH, min(px, MAX_LIST_PANE_WIDTH))
+            self.panes.paneconfigure(self._list_pane, width=width)
+        else:
+            widest = self.panes.winfo_width() - SASH_WIDTH - self._chat_pane_min()
+            width = max(MIN_LIST_PANE_WIDTH, min(px, widest, MAX_LIST_PANE_WIDTH))
+            self.panes.sash_place(0, width, 0)
+        self.prefs.list_pane_width = width
+
+    def _on_divider_released(self, _event: tk.Event) -> None:
+        """The user let go of the divider (Tk already kept it within the minimums)."""
+        width = max(MIN_LIST_PANE_WIDTH, min(self.list_pane_width(), MAX_LIST_PANE_WIDTH))
+        if width != self.prefs.list_pane_width:
+            self.prefs.list_pane_width = width
+
+    def _chat_pane_min(self) -> int:
+        """The width the log header needs for Delete Logs, Freeze, Lock, the badge
+        and the server status, plus padding. The "Logs for: ..." heading may be cut,
+        but "Logs for:" always shows."""
+        header = self.log_heading.master
+        controls = header.winfo_reqwidth() - self.log_heading.winfo_reqwidth()
+        heading = int(self.root.tk.call("font", "measure", HEADING_FONT, HEADING_PREFIX))
+        return controls + heading + PANE_GAP + 10
+
+    def _update_chat_pane_min(self, _event: tk.Event | None = None) -> None:
+        """Keep the chat pane at least as wide as its header needs; Tk moves the
+        divider left when the pane is narrower."""
+        self.panes.paneconfigure(self._chat_pane, minsize=self._chat_pane_min())
 
     def _make_settings_menu(self, menubar: tk.Menu) -> SettingsMenu:
         self.settings_menu = SettingsMenu(
@@ -179,6 +255,7 @@ class ChatApp:
     def set_theme(self, name: str) -> None:
         self.prefs.theme = name
         apply_theme(name)
+        self.panes.configure(bg=frame_bg())  # the divider
         palette = current_palette()
         for widget in (self.log_view, self.connection_list, self.message_input, self.badge,
                        self.server_status):

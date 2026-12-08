@@ -4,9 +4,11 @@ import socket
 import sqlite3
 import threading
 import time
+import tkinter as tk
 from tkinter import ttk
 
 import pytest
+from conftest import TEST_PW
 
 from chatter import app as app_module
 from chatter import messaging, wire
@@ -20,7 +22,7 @@ from chatter.keyring import UnreadablePasswordError
 from chatter.network import send_message
 from chatter.server_dialog import ServerDialog
 from chatter.storage import Message
-from chatter.theme import current_palette, frame_bg
+from chatter.theme import DEFAULT_LIST_PANE_WIDTH, MIN_LIST_PANE_WIDTH, current_palette, frame_bg
 from chatter.widgets import NO_RECIPIENT
 
 CORAL = "#FF7B72"
@@ -908,3 +910,165 @@ def test_long_nickname_cuts_heading_not_controls(app, tk_root):
     assert_header_fits(app, tk_root)
     resize(tk_root)
     assert_header_fits(app, tk_root)
+
+
+# Divider between the Connections list and the chat (v2.3.0)
+def fresh_app(root, store):
+    """A new ChatApp on `store`, after removing what a previous one left in the shared root."""
+    for child in root.winfo_children():
+        child.destroy()
+    return ChatApp(root, store, StubSounds())
+
+
+def pane_width_near(app, px):
+    return abs(app.list_pane_width() - px) <= 2
+
+
+def test_divider_moves_and_is_saved(tk_root, store, dialogs):
+    app = fresh_app(tk_root, store)
+    try:
+        assert isinstance(app.panes, tk.PanedWindow)
+        resize(tk_root, "1000x800")
+        assert pane_width_near(app, DEFAULT_LIST_PANE_WIDTH)
+        app.set_list_pane_width(320)
+        tk_root.update()
+        assert pane_width_near(app, 320)
+        assert store.get_setting("list_pane_width") == "320"
+    finally:
+        _close(app, tk_root)
+    again = fresh_app(tk_root, store)
+    try:
+        resize(tk_root, "1000x800")
+        assert pane_width_near(again, 320)
+    finally:
+        _close(again, tk_root)
+
+
+def test_divider_set_before_the_window_is_shown(app, tk_root, store):
+    # The panes have no size yet when this test runs alone; after other tests the
+    # shared root may already have laid them out while withdrawn.
+    app.set_list_pane_width(320)
+    assert store.get_setting("list_pane_width") == "320"
+    resize(tk_root, "1000x800")
+    assert pane_width_near(app, 320)
+
+
+def test_divider_clamped_to_minimums(app, tk_root, store):
+    resize(tk_root, "1000x800")
+    app.set_list_pane_width(10)
+    tk_root.update()
+    assert app.list_pane_width() == MIN_LIST_PANE_WIDTH
+    assert store.get_setting("list_pane_width") == str(MIN_LIST_PANE_WIDTH)
+    app.set_list_pane_width(5000)
+    tk_root.update()
+    assert app.list_pane_width() > DEFAULT_LIST_PANE_WIDTH  # as far right as the header allows
+    assert store.get_setting("list_pane_width") == str(app.list_pane_width())
+    assert_header_fits(app, tk_root)
+    prefix = int(tk_root.tk.call("font", "measure", app_module.HEADING_FONT, "Logs for:"))
+    assert app.log_heading.winfo_ismapped() and app.log_heading.winfo_width() >= prefix
+    app.badge.set_state(False)  # the longer badge text pushes the divider left
+    tk_root.update()
+    assert_header_fits(app, tk_root)
+    app.server_control.stop()  # "Server off", then a 5-digit port: the label changes width
+    tk_root.update()
+    assert app.server_control.start(0) is None
+    tk_root.update()
+    assert_header_fits(app, tk_root)
+
+
+def test_list_and_log_line_up(app, tk_root):
+    resize(tk_root)
+    body = app.log_view.master
+    assert app.connection_list.winfo_y() == body.winfo_y() > app.log_heading.master.winfo_y()
+    lst = app.connection_list
+    assert lst.winfo_x() == 10  # same margins as before the divider
+    assert app.log_heading.master.winfo_x() - (lst.winfo_x() + lst.winfo_width()) == 10
+
+
+def test_shrinking_window_keeps_right_minimum(tk_root, store, dialogs):
+    store.set_setting("list_pane_width", "500")
+    app = fresh_app(tk_root, store)
+    try:
+        resize(tk_root, "1400x800")
+        assert pane_width_near(app, 500)
+        resize(tk_root)  # the minimum size: the left pane gives way
+        assert_header_fits(app, tk_root)
+        assert app.list_pane_width() >= MIN_LIST_PANE_WIDTH
+        app.badge.set_state(False)
+        tk_root.update()
+        assert_header_fits(app, tk_root)
+        resize(tk_root, "1400x800")  # wide again: back to the chosen width
+        assert pane_width_near(app, 500)
+        assert store.get_setting("list_pane_width") == "500"  # only the user's moves are saved
+    finally:
+        _close(app, tk_root)
+
+
+@pytest.mark.parametrize("raw", ["abc", "-5", "99999", "5000"])
+def test_bad_saved_width_reads_default(tk_root, store, dialogs, raw):
+    store.set_setting("list_pane_width", raw)
+    app = fresh_app(tk_root, store)
+    try:
+        resize(tk_root, "1000x800")
+        if raw != "5000":  # unreadable or out of range: the default
+            assert pane_width_near(app, DEFAULT_LIST_PANE_WIDTH)
+        assert app.list_pane_width() >= MIN_LIST_PANE_WIDTH
+        assert_header_fits(app, tk_root)  # "5000" is clamped so the header fits
+        resize(tk_root)
+        assert_header_fits(app, tk_root)
+    finally:
+        _close(app, tk_root)
+
+
+def test_lock_keeps_divider(app, tk_root):
+    resize(tk_root, "1000x800")
+    app.set_list_pane_width(300)
+    tk_root.update()
+    app.lock.lock()
+    tk_root.update()
+    assert not app.main_frame.winfo_ismapped() and not app.panes.winfo_ismapped()
+    assert app.lock._frame.winfo_ismapped()
+    assert app.lock.try_unlock(TEST_PW)
+    tk_root.update()
+    assert app.panes.winfo_ismapped()
+    assert pane_width_near(app, 300)
+    assert_header_fits(app, tk_root)
+
+
+def test_divider_follows_theme(app, tk_root):
+    resize(tk_root, "1000x800")
+    dark = frame_bg()
+    try:
+        app.set_theme("flatly")
+        assert frame_bg() != dark
+        assert str(app.panes.cget("bg")).lower() == frame_bg().lower()
+    finally:
+        app.set_theme("darkly")
+    assert str(app.panes.cget("bg")).lower() == frame_bg().lower() == dark.lower()
+
+
+def drag_divider(app, root, width):
+    """Press on the middle of the divider, drag it until the left pane would be
+    `width` wide and release, as the mouse would."""
+    panes = app.panes
+    middle = int(panes.cget("sashwidth")) // 2
+    grab = panes.sash_coord(0)[0] + middle
+    assert panes.identify(grab, 50)[1] == "sash"
+    panes.event_generate("<ButtonPress-1>", x=grab, y=50)
+    panes.event_generate("<B1-Motion>", x=width + middle, y=50)
+    panes.event_generate("<ButtonRelease-1>", x=width + middle, y=50)
+    root.update()
+
+
+def test_dragging_divider_saves_on_release(app, tk_root, store):
+    resize(tk_root, "1000x800")
+    drag_divider(app, tk_root, 280)
+    assert pane_width_near(app, 280)
+    assert store.get_setting("list_pane_width") == str(app.list_pane_width())
+    drag_divider(app, tk_root, 2)  # far left: stops at the minimum
+    assert app.list_pane_width() == MIN_LIST_PANE_WIDTH
+    assert store.get_setting("list_pane_width") == str(MIN_LIST_PANE_WIDTH)
+    drag_divider(app, tk_root, 990)  # far right: stops where the header still fits
+    assert_header_fits(app, tk_root)
+    assert app.list_pane_width() > DEFAULT_LIST_PANE_WIDTH
+    assert store.get_setting("list_pane_width") == str(app.list_pane_width())

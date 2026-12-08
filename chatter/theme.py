@@ -23,6 +23,14 @@ THEME_KEY = "theme"
 LOG_FONT_KEY = "log_font_size"
 LIST_FONT_KEY = "list_font_size"
 SERVER_PORT_KEY = "server_port"
+LIST_PANE_KEY = "list_pane_width"
+
+# Width of the Connections pane, left of the divider, in pixels. A saved width
+# outside MIN..MAX reads as the default; the window clamps it further so the chat
+# side keeps room for its header.
+DEFAULT_LIST_PANE_WIDTH = 230
+MIN_LIST_PANE_WIDTH = 150
+MAX_LIST_PANE_WIDTH = 10000
 
 _NOTICE = "#ADB5BD"
 
@@ -72,7 +80,8 @@ def apply_theme(name: str) -> None:
 
 
 class Preferences:
-    """Theme and font sizes, saved in the settings table as soon as they change.
+    """Theme, font sizes, server port and the Connections pane width, saved in the
+    settings table as soon as they change.
     Unknown or corrupt saved values read as the defaults."""
 
     def __init__(self, store: ChatStore) -> None:
@@ -120,6 +129,21 @@ class Preferences:
         if not 0 <= port <= 65535:
             raise ValueError(f"port out of range {port!r}")
         self._store.set_setting(SERVER_PORT_KEY, str(port))
+
+    @property
+    def list_pane_width(self) -> int:
+        raw = self._store.get_setting(LIST_PANE_KEY)
+        try:
+            width = int(raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return DEFAULT_LIST_PANE_WIDTH
+        return width if MIN_LIST_PANE_WIDTH <= width <= MAX_LIST_PANE_WIDTH else DEFAULT_LIST_PANE_WIDTH
+
+    @list_pane_width.setter
+    def list_pane_width(self, width: int) -> None:
+        if not MIN_LIST_PANE_WIDTH <= width <= MAX_LIST_PANE_WIDTH:
+            raise ValueError(f"list pane width out of range {width!r}")
+        self._store.set_setting(LIST_PANE_KEY, str(width))
 
     def _size(self, key: str) -> int:
         raw = self._store.get_setting(key)
