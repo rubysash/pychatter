@@ -22,8 +22,8 @@ sent and from which IP.*
   (themes, font sizes, saved preferences), the lock screen (`auth.py`, `lock_screen.py`, `lock_settings.py`),
   encryption (`crypto.py` AES-GCM and scrypt, `vault.py` the key that protects `chat_app.db`, `wire.py` the
   encrypted message format, `keyring.py` connection passwords for the network threads),
-  plus the UI pieces (`log_view.py`, `connection_list.py`, `connection_form.py`, `server_panel.py`,
-  `password_dialog.py`, `encryption_badge.py`, `menus.py`, `widgets.py`, ...)
+  plus the UI pieces (`log_view.py`, `connection_list.py`, `server_control.py`,
+  `server_dialog.py`, `add_connection_dialog.py`, `password_dialog.py`, `encryption_badge.py`, `menus.py`, `widgets.py`, ...)
 - `tests/` - pytest suite
 - `tools/` - standalone helper scripts (wav generator, DB dumper, ...), not used by the app
   (`db_manager.py` is experimental). Run them from the repo root, e.g. `python tools/make_wavs.py`;
@@ -71,8 +71,8 @@ destroys the history without revealing it.
 
 ## Connections
 
-- **Add** one under "Their Connection": IP, Port, an optional **Nickname**, a color, then **Add Connection**
-  (or Enter in any of the fields). Adding an existing IP:port again updates its color, and its nickname
+- **Add** one with **Settings > Add Connection…**: IP, Port, an optional **Nickname**, a color, then
+  **Add Connection** (or Enter in any of the fields). It is unavailable while the app is locked. Adding an existing IP:port again updates its color, and its nickname
   if you typed one.
 - The Connections list, the "Logs for:" heading and the log show the nickname instead of the IP (no
   nickname: the list shows `ip:port`, the log the IP). Hover a name in the log for the timestamp and IP.
@@ -104,12 +104,24 @@ destroys the history without revealing it.
 
 ## Settings menu
 
+- **Add Connection…** (see Connections) and **Server…** (port, start/stop; the port is saved).
 - **Lock Settings…** (see Lock screen).
 - **Theme**: four dark (Darkly, the default, Superhero, Cyborg, Solar) and four light themes (Flatly,
   Litera, Cosmo, Yeti). Connection colors are darkened on light themes so they stay readable (WCAG AA).
 - **Log Font Size** and **Connections Font Size** (8-20).
 
 Your choices are saved in `chat_app.db` as soon as you pick them.
+
+## Changes in 2.2.0
+
+- The bottom "Your Server" / "Their Connection" row is gone, so the log and the Connections list get more
+  room.
+- Your server now starts by itself when you unlock, on the saved port (default 6443). If that port is busy,
+  the log says so instead of showing a pop-up.
+- **Settings > Server…** changes the port and starts or stops the server; **Settings > Add Connection…**
+  adds a connection. Both are at the top of the Settings menu and are unavailable while the app is locked.
+- The header shows the server state next to the encryption badge: `Server on :6443` (green) or
+  `Server off` (red). Click it to open **Settings > Server…**.
 
 ## Changes in 2.1.0
 
@@ -175,15 +187,17 @@ python -m ruff check .
 
 In the app, **Help > How to Connect…** walks through it. In short:
 
-1. Start your server ("Your Server" > Port, then **Server**; it reads **Server On** while running).
+1. Your server starts by itself when you unlock, on your saved port (default 6443); the header shows
+   `Server on :6443`. To use another port or stop it, click that label or choose **Settings > Server…**.
 2. Tell the other person your IP and your listen port, e.g. `192.168.1.20:6443`
    (the dialog shows yours and has **Copy My IP:Port**).
-3. Add *their* connection: their IP plus the server port **they** set on their machine -
+3. Add *their* connection with **Settings > Add Connection…**: their IP plus the server port **they** set on their machine -
    not yours - and a nickname if you like.
 4. Agree on a password (in person or by phone, not over the chat), then right-click them and choose
    **Set Password…**. Until you both have it, their row flashes red.
 5. Click them in the Connections list and send. If nothing arrives, each of you allows your
-   own server port through the firewall (below).
+   own server port through the firewall (below). Direct connection only needs a port forward on the
+   router when the other person connects across the public internet; on a local network it works as-is.
 
 ## Windows Firewall
 
@@ -191,7 +205,7 @@ In the app, **Help > Windows Firewall Setup…** builds these commands for you: 
 other computer's IP (your listen port is filled in) and use **Copy Allow Command** /
 **Copy Remove Command**, then paste into an elevated Command Prompt or PowerShell.
 
-Your server listens on TCP port 6443 by default ("Your Server" > Port). To let a
+Your server listens on TCP port 6443 by default (**Settings > Server…**). To let a
 specific machine reach it, add an inbound allow rule from an **elevated** (Run as
 administrator) Command Prompt or PowerShell. This example only allows `192.168.1.100`:
 
