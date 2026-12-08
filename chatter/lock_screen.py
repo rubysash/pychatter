@@ -45,12 +45,14 @@ class LockScreen:
     def __init__(self, root: tk.Misc, content: tk.Widget, store: ChatStore, *,
                  on_lock: Callable[[], None] | None = None,
                  on_unlock: Callable[[], None] | None = None,
+                 on_reset: Callable[[], None] | None = None,
                  ask_reset: Callable[[], bool] | None = None) -> None:
         self._root = root
         self._content = content
         self._store = store
         self._on_lock = on_lock
         self._on_unlock = on_unlock
+        self._on_reset = on_reset
         self._ask_reset = ask_reset or self._ask_reset_dialog
         self._locked, self._failures, self._prior_focus = False, 0, ""
         self._idle_job: str | None = None
@@ -130,6 +132,9 @@ class LockScreen:
         if not self._ask_reset():
             return False
         self._store.reset_encrypted_data()
+        if self._on_reset:
+            # Let the app drop every decrypted view/state before the screen can unlock again.
+            self._on_reset()
         self._clear_entries()
         for label in (self._error, self._create_error):
             label.configure(text="")

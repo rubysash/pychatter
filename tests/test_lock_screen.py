@@ -547,3 +547,45 @@ def test_v1_note_shown_then_cleared(tk_root, parts):
     assert note in _labels(lock._create_view)
     assert lock.create_password(PW, PW) is None
     assert store.get_setting(V1_NOTE_SETTING) is None
+
+
+def _lock_with(tk_root, store, **kwargs):
+    content = tk.Frame(tk_root)
+    content.grid(row=0, column=0, sticky="nsew")
+    text = tk.Text(content)
+    text.pack()
+    tk_root.update()
+    return LockScreen(tk_root, content, store, **kwargs), content, text
+
+
+def test_on_reset_called_once_on_confirmed_reset_only(tk_root, store):
+    calls = []
+    answers = iter([False, True])
+    lock, _, _ = _lock_with(tk_root, store, on_reset=lambda: calls.append(1),
+                            ask_reset=lambda: next(answers))
+    try:
+        lock.start()
+        assert lock.reset() is False
+        assert calls == []
+        assert lock.reset() is True
+        assert calls == [1]
+    finally:
+        lock.stop()
+
+
+def test_reset_clears_content_before_it_can_be_unlocked(tk_root, store):
+    def clear():
+        text.delete("1.0", "end")
+
+    lock, content, text = _lock_with(tk_root, store, on_reset=clear, ask_reset=lambda: True)
+    try:
+        lock.start()
+        assert lock.try_unlock(PW)
+        text.insert("1.0", "owner's decrypted history")
+        lock.lock()
+        assert lock.reset() is True
+        assert lock.create_password(NEW, NEW) is None
+        assert content.winfo_manager() == "grid"  # content is shown again
+        assert text.get("1.0", "end-1c") == ""
+    finally:
+        lock.stop()
