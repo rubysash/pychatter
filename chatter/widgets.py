@@ -135,7 +135,8 @@ class MessageInput(ttk.Frame):
         message = self.text.rstrip("\n")
         if not message.strip():
             return
-        self._on_send(message)
+        if self._on_send(message) is False:  # e.g. no recipient chosen: keep the text
+            return
         self._history.add(message)
         self.clear()
         self.focus()

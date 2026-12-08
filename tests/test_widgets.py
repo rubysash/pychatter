@@ -94,3 +94,12 @@ def test_color_picker_shows_name_in_color(tk_root):
     assert p.cget("fg") == "#79C0FF"
     var.set("#FF7B72")
     assert p.cget("text") == "■ Coral"
+
+
+def test_refused_send_keeps_text_and_history(tk_root):
+    mi = MessageInput(tk_root, lambda text: False)
+    mi.pack()
+    mi._text.insert("end", "keep me")
+    mi.submit()
+    assert mi.text == "keep me"
+    assert len(mi._history) == 0
