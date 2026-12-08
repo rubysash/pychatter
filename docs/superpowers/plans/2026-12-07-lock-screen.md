@@ -37,7 +37,7 @@
 - **L-R2:** The Lock Settings dialog lives in `chatter/lock_settings.py` (`LockSettingsDialog(tk.Toplevel)`), which keeps `app.py` near 300 lines.
 - **L-R3:** Task 3 also fixes two leftovers from the cleanup's final review: at close, sends still queued after the join deadline are saved with status "failure"; and ChatApp removes its variable traces on close.
 
-**Status:** Running subagent-driven on branch `cleanup-and-lock`, after the cleanup plan completed.
+**Status:** ✅ Complete (2026-12-07). All 3 tasks passed review; the final review passed after one fix wave (`99464a4`, `ebe79b9`: focus goes back to the chat after unlock, README clarifications) and `a4f1c6e` (the synthetic keypad-Enter test is skipped on Windows, where Tk can't dispatch that event; physical keypad Enter arrives as Return). 171 tests passing, 12 skipped; the opt-in focus run passed 11 of 12, the 12th being that Windows-invalid test. Still to do by hand: Task 3 Step 5's manual launch check.
 
 ## Review Focus
 
