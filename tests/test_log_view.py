@@ -158,6 +158,30 @@ def test_multiline_message_click_still_finds_sender(tk_root):
     assert got == ["10.0.0.9"]
 
 
+def _xy(view, index):
+    x, y, _w, h = view.text.bbox(index)
+    return x + 1, y + h // 2
+
+
+def test_undecrypted_known_and_unknown_ip(view):
+    view.show([msg(1, "", status="undecrypted"), msg(2, "", ip="9.9.9.9", status="undecrypted")],
+              {"10.0.0.1:5000": RED}, {"10.0.0.1:5000": "Bob"})
+    assert line(view, 1) == "Bob: [invalid decryption, right-click the user]"
+    assert line(view, 2) == "9.9.9.9: [invalid decryption, add this IP as a connection]"
+    assert RED in tags_at(view, "invalid")
+    assert view.message_at(*_xy(view, "1.8"))[0].ip == "10.0.0.1"
+
+
+def test_undecrypted_known_ip_via_port_fallback(view):
+    view.show([msg(1, "", port=6000, status="undecrypted")], {"10.0.0.1:5000": RED})
+    assert line(view) == "10.0.0.1: [invalid decryption, right-click the user]"
+
+
+def test_unencrypted_suffix(view):
+    view.show([msg(1, "hello", status="unencrypted")], {"10.0.0.1:5000": RED}, {"10.0.0.1:5000": "Bob"})
+    assert line(view) == "Bob: hello  (not encrypted)"
+
+
 def test_font_size_and_light_palette(view):
     view.set_font_size(16)
     assert view.font.cget("size") == 16

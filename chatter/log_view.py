@@ -16,6 +16,9 @@ _URL_RE = re.compile(r"http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9
 _MSG_TAG = re.compile(r"msg(\d+)")
 _NEAR_TOP = 0.1
 _EXPANDED_LIMIT = 500
+_SUFFIXES = {"failure": " (FAILED)", "unencrypted": "  (not encrypted)"}
+_UNDECRYPTED_KNOWN = "[invalid decryption, right-click the user]"
+_UNDECRYPTED_UNKNOWN = "[invalid decryption, add this IP as a connection]"
 
 
 class LogView(ttk.Frame):
@@ -100,9 +103,11 @@ class LogView(ttk.Frame):
             arrow = "→ " if m.direction == "out" else ""
             msg_tag = f"msg{i}"
             self.text.insert("end", f"{arrow}{name}", (ink, "name", msg_tag), ": ", (ink, msg_tag))
-            suffix = " (FAILED)" if m.status == "failure" else ""
+            text, suffix = m.text, _SUFFIXES.get(m.status, "")
+            if m.status == "undecrypted":
+                text = _UNDECRYPTED_KNOWN if m.ip in ip_colors else _UNDECRYPTED_UNKNOWN
             body = "own" if m.direction == "out" else ink
-            self.text.insert("end", f"{m.text}{suffix}", (body, msg_tag), "\n", ())
+            self.text.insert("end", f"{text}{suffix}", (body, msg_tag), "\n", ())
         self._tag_links()
         self.text["state"] = "disabled"
 
