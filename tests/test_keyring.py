@@ -114,3 +114,14 @@ def test_update_from_another_thread_is_safe():
         stop.set()
         t.join()
     assert not errors
+
+
+def test_decoded_carries_the_sender_ts():
+    sender, ring = KeyRing(), KeyRing()
+    sender.update([conn("10.0.0.9", 1, "pw")])
+    ring.update([conn("10.0.0.1", 5000, "pw")])
+    sealed, _ = sender.encode("10.0.0.9:1", "secret")
+    now = time.time()
+    assert abs(ring.decode("10.0.0.1", sealed, now).ts - now) < 5
+    assert ring.decode("10.0.0.1", sealed, now + 31 * 86400).ts is not None  # too_old too
+    assert ring.decode("10.0.0.1", b"plain", now).ts is None

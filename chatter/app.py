@@ -36,6 +36,7 @@ POLL_MS = 1000
 FLASH_MS = 2000  # unencrypted rows and the badge: 2 s on, 2 s off
 SEEN_DAYS = 30  # message ids are remembered this long (older messages are dropped anyway)
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # messaging.now()
+MAX_SEEN_AT = "9999-12-31 23:59:59"  # a sender ts too far ahead to format: never pruned
 SEND_JOIN_SECONDS = 5.0  # network.send_message's own timeout
 HEADING_FONT = ("Helvetica", 12, "bold")
 LOCK_KEYS = ("<Control-l>", "<Control-L>")  # Caps Lock gives the capital
@@ -320,7 +321,7 @@ class ChatApp:
         if decoded.msg_id:
             if self._is_seen(decoded.msg_id):
                 return f"Ignored a repeated message from {self._sender_name(*sender)}", False
-            self._remember_id(decoded.msg_id, message.timestamp)
+            self._remember_id(decoded.msg_id, _seen_at(message.timestamp, decoded.ts))
         if decoded.status != "success" or decoded.used_old or not decoded.conn_key:
             return None, False
         # The peer has switched to the current password: forget the previous one.
@@ -375,7 +376,8 @@ class ChatApp:
                 else:
                     self.store.resolve_message(message.id, decoded.text, port)
                     if decoded.msg_id:  # seen now, so a copy later in this pass is a repeat
-                        self._remember_id(decoded.msg_id, datetime.datetime.now().strftime(TIME_FORMAT))
+                        now = datetime.datetime.now().strftime(TIME_FORMAT)
+                        self._remember_id(decoded.msg_id, _seen_at(now, decoded.ts))
             except sqlite3.Error as e:
                 notices.append(f"Could not save message for {ip}:{port}: {e}")
                 continue
@@ -562,6 +564,19 @@ class ChatApp:
         except tk.TclError:
             pass  # the window is already destroyed
         self._drain_job = self._poll_job = self._flash_job = self._freeze_trace = None
+
+
+def _seen_at(received: str, sender_ts: int | None) -> str:
+    """When a received id counts as seen: the later of the receive time and the
+    sender's ts, so a peer whose clock runs ahead can't get a replay past the
+    pruning (ids are pruned SEEN_DAYS after this; the age check uses the sender's ts)."""
+    if sender_ts is None:
+        return received
+    try:
+        sent = datetime.datetime.fromtimestamp(sender_ts).strftime(TIME_FORMAT)
+    except (OverflowError, OSError, ValueError):  # beyond what datetime can show
+        sent = MAX_SEEN_AT if sender_ts > 0 else received
+    return max(received, sent)
 
 
 def _epoch(timestamp: str) -> float:

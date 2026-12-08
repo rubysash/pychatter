@@ -683,3 +683,49 @@ def test_old_seen_ids_pruned_at_load(tk_root, store, dialogs):
         assert not store.is_seen("ancient") and store.is_seen("recent")
     finally:
         _close(app, tk_root)
+
+
+def seen_at(app, msg_id):
+    conn = sqlite3.connect(app.store.db_path)
+    try:
+        [(at,)] = conn.execute("SELECT at FROM seen_ids WHERE id = ?", (msg_id,)).fetchall()
+    finally:
+        conn.close()
+    return at
+
+
+def local(seconds):
+    return time.strftime(app_module.TIME_FORMAT, time.localtime(seconds))
+
+
+def test_seen_id_kept_until_a_future_sender_ts_is_old(app, tk_root):
+    """A peer whose clock runs ahead: the id is remembered until its own ts is
+    30 days old, so pruning by the receive time can't let a replay back in."""
+    app.add_connection("10.0.3.20", "7000", "Gus", CORAL)
+    set_password_via_dialog(app, "10.0.3.20:7000", SHARED_PW)
+    ahead = int(time.time()) + 90 * 86400
+    app.events.received("10.0.3.20", 51000, seal("from the future", SHARED_PW, ts=ahead, msg_id="f" * 32))
+    assert pump(tk_root, lambda: "Gus: from the future" in log_text(app))
+    assert seen_at(app, "f" * 32) >= local(ahead)
+    app.store.prune_seen(local(time.time() + 31 * 86400))
+    assert app.store.is_seen("f" * 32)
+
+
+def test_seen_id_from_retry_uses_the_future_sender_ts(app, tk_root):
+    app.add_connection("10.0.3.22", "7000", "Ivy", CORAL)
+    set_password_via_dialog(app, "10.0.3.22:7000", OTHER_PW)  # the wrong one at first
+    ahead = int(time.time()) + 90 * 86400
+    app.events.received("10.0.3.22", 51000, seal("opened later", SHARED_PW, ts=ahead, msg_id="d" * 32))
+    assert pump(tk_root, lambda: app.store.undecrypted_messages("10.0.3.22"))
+    set_password_via_dialog(app, "10.0.3.22:7000", SHARED_PW)
+    assert "Ivy: opened later" in log_text(app)
+    assert seen_at(app, "d" * 32) >= local(ahead)
+
+
+def test_seen_id_with_an_absurd_sender_ts_is_still_remembered(app, tk_root):
+    app.add_connection("10.0.3.21", "7000", "Hal", CORAL)
+    set_password_via_dialog(app, "10.0.3.21:7000", SHARED_PW)
+    app.events.received("10.0.3.21", 51000, seal("far far ahead", SHARED_PW, ts=10**18, msg_id="e" * 32))
+    assert pump(tk_root, lambda: "Hal: far far ahead" in log_text(app))
+    app.store.prune_seen("9000-01-01 00:00:00")
+    assert app.store.is_seen("e" * 32)

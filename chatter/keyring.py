@@ -24,6 +24,7 @@ class Decoded:
     conn_key: str | None
     msg_id: str | None
     used_old: bool = False
+    ts: int | None = None  # the sender's timestamp, from an opened frame
 
 
 @dataclass(frozen=True)
@@ -92,5 +93,5 @@ class KeyRing:
         if opened is None:
             return Decoded("undecrypted", "", None, None)
         if opened.ts < now - wire.MAX_AGE_SECONDS:
-            return Decoded("too_old", "", opened.conn_key, opened.msg_id, opened.used_old)
-        return Decoded("success", opened.text, opened.conn_key, opened.msg_id, opened.used_old)
+            return Decoded("too_old", "", opened.conn_key, opened.msg_id, opened.used_old, opened.ts)
+        return Decoded("success", opened.text, opened.conn_key, opened.msg_id, opened.used_old, opened.ts)
