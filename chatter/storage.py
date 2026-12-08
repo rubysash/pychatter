@@ -102,17 +102,20 @@ def set_aside_v1(db_path: Path) -> Path | None:
         return None
     conn = sqlite3.connect(db_path)
     try:
-        keys = {r[0] for r in conn.execute(
-            "SELECT key FROM settings WHERE key IN (?, 'lock_password_hash')", (DB_KEY_SETTING,))}
-        if DB_KEY_SETTING in keys or "lock_password_hash" not in keys:
-            return None
-        has_data = conn.execute(
-            "SELECT EXISTS(SELECT 1 FROM messages) OR EXISTS(SELECT 1 FROM connections)").fetchone()[0]
+        def columns(table: str) -> list[str]:
+            return [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+
+        conns, msgs = columns("connections"), columns("messages")
+        is_v1 = bool(conns) and "password" not in conns or bool(msgs) and "payload" not in msgs
+        if not is_v1 and columns("settings"):
+            keys = {r[0] for r in conn.execute(
+                "SELECT key FROM settings WHERE key IN (?, 'lock_password_hash')", (DB_KEY_SETTING,))}
+            is_v1 = "lock_password_hash" in keys and DB_KEY_SETTING not in keys
     except sqlite3.DatabaseError:
         return None
     finally:
         conn.close()
-    if not has_data:
+    if not is_v1:
         return None
     target = db_path.with_name("chat_app-v1-unencrypted.db")
     n = 2
@@ -320,11 +323,18 @@ class ChatStore:
     def reset_encrypted_data(self) -> None:
         """Forgotten lock password: drop everything the data key protected."""
         with self._connect() as conn:
+            conn.execute("PRAGMA secure_delete = ON")
             conn.execute("DELETE FROM messages")
             conn.execute("DELETE FROM seen_ids")
             conn.execute("UPDATE connections SET nickname = NULL, password = NULL, "
                          "old_password = NULL, send_salt = NULL")
             conn.execute("DELETE FROM settings WHERE key = ?", (DB_KEY_SETTING,))
+        # Rewrite the file so the old ciphertext does not linger in free pages.
+        vacuum = sqlite3.connect(self.db_path, isolation_level=None)
+        try:
+            vacuum.execute("VACUUM")
+        finally:
+            vacuum.close()
         self.vault = None
 
     # Settings

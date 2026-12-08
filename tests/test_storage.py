@@ -242,15 +242,35 @@ def test_set_aside_v1(tmp_path):
     assert V1_NOTE_SETTING == "v1_backup"
 
 
-def test_set_aside_v1_leaves_other_databases(tmp_path):
+def test_set_aside_v1_by_schema_or_lock_hash(tmp_path):
     db = tmp_path / "chat_app.db"
-    make_v1_db(db, lock_hash=False)  # v1 without a lock password: nothing to hide
-    assert set_aside_v1(db) is None
-    db.unlink()
-    make_v1_db(db, with_data=False)  # lock hash but no data
-    assert set_aside_v1(db) is None
-    db.unlink()
-    make_v1_db(db)
-    sqlite3.connect(db).execute("INSERT INTO settings VALUES ('db_key', 'k')").connection.commit()
-    assert set_aside_v1(db) is None  # already v2
-    assert db.exists()
+    for kwargs in ({"lock_hash": False}, {"with_data": False}, {"lock_hash": False, "with_data": False}):
+        make_v1_db(db, **kwargs)  # v1 schema: renamed with or without data / lock hash
+        assert set_aside_v1(db) is not None
+        assert not db.exists()
+    conn = sqlite3.connect(db)  # lock hash alone, nothing else
+    conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO settings VALUES ('lock_password_hash', 'x')")
+    conn.commit()
+    conn.close()
+    assert set_aside_v1(db) is not None
+    assert not db.exists()
+
+
+def test_set_aside_v1_leaves_v2_databases(tmp_path, store):
+    assert set_aside_v1(store.db_path) is None  # v2 schema with db_key
+    store.save_connection("1.2.3.4", 1, "#FF7B72")
+    store.reset_encrypted_data()  # no db_key now, but still v2
+    assert set_aside_v1(store.db_path) is None
+    assert store.db_path.exists()
+    assert set_aside_v1(tmp_path / "missing.db") is None
+
+
+def test_reset_scrubs_old_ciphertext_from_the_file(store):
+    store.save_message(msg("1.2.3.4", 1, "secret", "2026-01-01 00:00:01"))
+    [(cipher,)] = raw(store, "SELECT message FROM messages")
+    [(wrapped,)] = raw(store, "SELECT value FROM settings WHERE key = ?", DB_KEY_SETTING)
+    assert cipher.encode() in store.db_path.read_bytes()
+    store.reset_encrypted_data()
+    data = store.db_path.read_bytes()
+    assert cipher.encode() not in data and wrapped.encode() not in data
