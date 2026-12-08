@@ -13,10 +13,13 @@ def main() -> None:
     sounds = Sounds(SOUND_DIR)
     sounds.load()  # the app runs without sound if this fails
     try:
-        app = ChatApp(tb.Window(themename="darkly"), store, sounds)
+        root = tb.Window(themename="darkly")
+        root.withdraw()  # no chat content may be drawn before the lock is up
+        app = ChatApp(root, store, sounds)
         try:
             app.lock.start()  # create-password view on first run, else locked
-            app.root.mainloop()
+            root.deiconify()
+            root.mainloop()
         finally:
             app.close()
     finally:

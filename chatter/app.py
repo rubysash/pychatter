@@ -46,7 +46,7 @@ class ChatApp:
         self._lock_settings: LockSettingsDialog | None = None
         self.connections = Connections(
             store, on_deleted=lambda: self.select_log_filter(self.connection_list.selected()),
-            on_recolored=self._on_connection_recolored)
+            on_recolored=self._on_connection_recolored, is_locked=lambda: self.lock.is_locked)
         self.connections.repair_colors()
         self._build()
         self.connections.attach(self.connection_list, self.connection_form)
@@ -248,7 +248,8 @@ class ChatApp:
             messagebox.showerror("Error", "Select a connection in the list to delete its logs.")
             return
         ip = key.split(":")[0]
-        if not messagebox.askyesno("Confirm Delete", f"Are you sure you want to delete all logs for {ip}?"):
+        if (not messagebox.askyesno("Confirm Delete", f"Are you sure you want to delete all logs for {ip}?")
+                or self.lock.is_locked):  # the idle lock fired while the dialog was open
             return
         self.store.delete_messages_for_ip(ip)  # every port for this IP
         self.log_view.clear()

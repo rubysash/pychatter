@@ -14,11 +14,13 @@ class Connections:
     """Saves connections and keeps the connection list and Send To in sync.
 
     Call `attach()` once the widgets exist. `on_deleted()` and `on_recolored()`
-    let the window update its log and heading afterwards."""
+    let the window update its log and heading afterwards. While `is_locked()`
+    no confirmed delete runs and no dialog naming a connection is shown."""
 
     def __init__(self, store: ChatStore, on_deleted: Callable[[], None],
-                 on_recolored: Callable[[], None]):
+                 on_recolored: Callable[[], None], is_locked: Callable[[], bool]):
         self.store = store
+        self._is_locked = is_locked
         self._on_deleted = on_deleted
         self._on_recolored = on_recolored
         self._list: ConnectionList | None = None
@@ -42,7 +44,8 @@ class Connections:
         self.reload()
         self._form.dropdown.variable.set(f"{ip}:{port}")  # ready to send to the new connection
         self._form.clear(self.next_free_color())
-        messagebox.showinfo("Success", f"Connection {ip}:{port} added successfully.")
+        if not self._is_locked():
+            messagebox.showinfo("Success", f"Connection {ip}:{port} added successfully.")
 
     def delete_selected(self) -> None:
         """Delete the connection shown in Send To, after confirming. Its messages are kept."""
@@ -55,7 +58,7 @@ class Connections:
             "Delete Connection",
             f"Delete {ip}:{port} from your connections?\n\n"
             "Its message history is kept; use Delete Logs to remove that too.",
-        ):
+        ) or self._is_locked():  # the idle lock fired while the dialog was open
             return
         self.store.delete_connection(ip, port)
         self.reload()  # Send To resets, as the connection is gone

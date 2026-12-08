@@ -1,5 +1,6 @@
 """ChatApp with the lock screen wired in (Task 3)."""
 import re
+from tkinter import messagebox
 
 import pytest
 from test_app import StubSounds, _close, log_text, pump, show, start_server_on_free_port
@@ -7,6 +8,7 @@ from test_app import StubSounds, _close, log_text, pump, show, start_server_on_f
 from chatter.app import ChatApp
 from chatter.auth import PASSWORD_KEY, hash_password
 from chatter.network import send_message
+from chatter.storage import Message
 
 PW = "correct horse"
 
@@ -186,3 +188,59 @@ def test_close_stops_lock_and_unbinds_ctrl_l(unlocked, tk_root):
     assert not tk_root.bind_all("<Motion>")
     assert not dialog.winfo_exists()
     unlocked.close()  # still safe twice
+
+
+def lock_then_yes(app):
+    """An askyesno whose dialog stays open until the idle lock has fired."""
+    def ask(*args, **kwargs):
+        app.lock.lock()
+        return True
+    return ask
+
+
+def infos(dialogs):
+    return [d for d in dialogs if d[0] == "showinfo"]
+
+
+def test_delete_logs_confirmed_after_lock_deletes_nothing(unlocked, dialogs, monkeypatch):
+    app = unlocked
+    app.store.save_connection("10.0.2.1", 7000, "#FF7B72")
+    app.store.save_message(Message("2026-12-07 10:00:00", "10.0.2.1", 7000, "keep me", "in"))
+    app.connections.reload()
+    app.select_log_filter("10.0.2.1:7000")
+    monkeypatch.setattr(messagebox, "askyesno", lock_then_yes(app))
+    app.delete_logs()
+    assert [m.text for m in app.store.messages()] == ["keep me"]
+    assert infos(dialogs) == []
+
+
+def test_delete_connection_confirmed_after_lock_deletes_nothing(unlocked, dialogs, monkeypatch):
+    app = unlocked
+    app.store.save_connection("10.0.2.2", 7000, "#FF7B72")
+    app.connections.reload()
+    app.dropdown.variable.set("10.0.2.2:7000")
+    monkeypatch.setattr(messagebox, "askyesno", lock_then_yes(app))
+    app.delete_selected_connection()
+    assert [c.key for c in app.store.connections()] == ["10.0.2.2:7000"]
+    assert infos(dialogs) == []
+
+
+def test_no_success_dialog_while_locked(unlocked, dialogs):
+    unlocked.lock.lock()
+    unlocked.add_connection("10.0.2.3", "7000", "#FF7B72")
+    assert "10.0.2.3:7000" in [c.key for c in unlocked.store.connections()]
+    assert infos(dialogs) == []
+
+
+def test_constructing_app_keeps_a_withdrawn_window_withdrawn(tk_root, store, dialogs):
+    store.save_connection("10.0.2.4", 7000, "#FF7B72")
+    store.save_message(Message("2026-12-07 10:00:00", "10.0.2.4", 7000, "secret", "in"))
+    tk_root.withdraw()
+    app = ChatApp(tk_root, store, StubSounds())  # draws the log (update_idletasks)
+    try:
+        assert tk_root.state() == "withdrawn"
+        app.lock.start()
+        tk_root.update_idletasks()
+        assert tk_root.state() == "withdrawn"  # main() deiconifies only now
+    finally:
+        _close(app, tk_root)

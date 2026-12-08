@@ -41,6 +41,10 @@ with access to the folder, an administrator, malware, a copied disk or backup). 
 only as a salted scrypt hash, but anyone who can edit the database can remove the lock. Encrypting the
 history is a separate item on the Todo list.
 
+A dialog that is already open when the window locks (for example a Delete Logs or Delete Connection
+confirmation, which names the IP) stays on screen until it is dismissed; confirming a delete after the
+lock has come up does nothing.
+
 **Forgot the password?** Close the app, open a Command Prompt in the pychatter folder and run:
 
 ```
