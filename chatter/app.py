@@ -193,11 +193,14 @@ class ChatApp:
         self.connection_list.set_font_size(size)
 
     # Dialogs
-    def open_server_dialog(self) -> ServerDialog:
+    # Server… and Add Connection… do nothing while locked (the menu bar stays live):
+    # the server and the connections are the owner's.
+    def open_server_dialog(self) -> ServerDialog | None:
+        if self.lock.is_locked:
+            return None
         return self.dialogs.open("server", lambda: ServerDialog(self.root, self.server_control))
 
     def open_add_connection(self) -> AddConnectionDialog | None:
-        """Nothing while locked: the connections are the owner's."""
         if self.lock.is_locked:
             return None
         return self.dialogs.open("add_connection", lambda: AddConnectionDialog(

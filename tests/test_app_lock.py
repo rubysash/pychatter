@@ -437,6 +437,21 @@ def test_add_connection_menu_ignored_while_locked(make_app):
     assert app.dialogs.get("add_connection") is None
 
 
+def test_server_menu_and_status_click_ignored_while_locked(make_app):
+    app = make_app()  # locked before the first unlock: the server must not start yet
+    app.settings_menu.invoke("Server…")
+    app.server_status._on_click()  # the label's click callback
+    assert app.dialogs.get("server") is None
+    assert not app.server_control.is_running
+    assert app.lock.try_unlock(PW)
+    port = app.server_control.port
+    app.lock.lock()  # locked later: nobody can stop it or change the port
+    app.settings_menu.invoke("Server…")
+    app.server_status._on_click()
+    assert app.dialogs.get("server") is None
+    assert app.server_control.port == port
+
+
 def test_reset_stops_server_and_next_unlock_starts_it(make_app, tk_root):
     app = make_app()
     assert not app.server_control.is_running  # nothing starts before the first unlock
