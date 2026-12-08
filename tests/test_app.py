@@ -1,3 +1,5 @@
+import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -5,10 +7,12 @@ import time
 import pytest
 
 from chatter import app as app_module
-from chatter import messaging
+from chatter import messaging, wire
 from chatter.app import ChatApp
 from chatter.colors import is_readable
 from chatter.config import APP_TITLE
+from chatter.encryption_badge import ALL_TEXT, SOME_TEXT
+from chatter.keyring import UnreadablePasswordError
 from chatter.network import send_message
 from chatter.storage import Message
 from chatter.widgets import NO_RECIPIENT
@@ -470,5 +474,181 @@ def test_saved_theme_and_font_sizes_applied_at_startup(tk_root, store, dialogs):
         assert app.settings_menu.log_font_size.get() == 16
         app.set_log_font_size(11)
         assert store.get_setting("log_font_size") == "11"
+    finally:
+        _close(app, tk_root)
+
+
+# Encryption (v2.0.0)
+OTHER_PW = "Other-Password-1"
+SHARED_PW = "Shared-Password-1"
+
+
+def seal(text, password, ts=None, msg_id=None):
+    """A new PCE2 frame, as the peer's app would send it."""
+    return wire.seal_message(text, password, os.urandom(16), wire.KeyCache(),
+                             msg_id or secrets.token_hex(16), int(time.time()) if ts is None else ts)
+
+
+def notices(app):
+    return [line for line in log_text(app).splitlines() if line.startswith("Ignored")]
+
+
+def set_password_via_dialog(app, key, password):
+    dialog = app.set_connection_password(key)
+    dialog.withdraw()
+    dialog.password_entry.insert(0, password)
+    dialog.confirm_entry.insert(0, password)
+    assert dialog.save()
+
+
+def capture_sends(monkeypatch):
+    sent = []
+    monkeypatch.setattr(messaging, "send_message", lambda ip, port, data: sent.append((ip, port, data)))
+    return sent
+
+
+def test_send_sealed_end_to_end(app, tk_root, monkeypatch):
+    sent = capture_sends(monkeypatch)
+    key = "10.0.3.1:7000"
+    app.add_connection("10.0.3.1", "7000", "Ann", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)
+    assert app.send("hello sealed") is True
+    assert pump(tk_root, lambda: sent)
+    [(ip, port, data)] = sent
+    assert (ip, port) == ("10.0.3.1", 7000)
+    assert data.startswith(b"PCE2") and b"hello sealed" not in data
+    app.events.received("10.0.3.1", 51000, seal("sealed reply", SHARED_PW))
+    assert pump(tk_root, lambda: "Ann: sealed reply" in log_text(app))
+    replies = [m for m in app.store.messages() if m.direction == "in"]
+    assert [(m.text, m.port, m.status) for m in replies] == [("sealed reply", 7000, "success")]
+
+
+def test_wrong_password_shows_invalid_then_retry_opens(app, tk_root):
+    key = "10.0.3.2:7000"
+    app.add_connection("10.0.3.2", "7000", "Bo", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)
+    # A row whose payload is unreadable at rest is skipped by the retry, not a crash.
+    app.store.save_message(Message("2026-12-07 09:00:00", "10.0.3.2", 51000, "", "in", "undecrypted"))
+    app.events.received("10.0.3.2", 51001, seal("finally readable", OTHER_PW))
+    assert pump(tk_root, lambda: log_text(app).count("Bo: [invalid decryption, right-click the user]") == 2)
+    set_password_via_dialog(app, key, OTHER_PW)
+    assert "Bo: finally readable" in log_text(app)
+    statuses = sorted((m.status, m.text, m.port) for m in app.store.messages())
+    assert statuses == [("success", "finally readable", 7000), ("undecrypted", "", 51000)]
+
+
+def test_replay_dropped_with_notice(app, tk_root, monkeypatch):
+    sent = capture_sends(monkeypatch)
+    key = "10.0.3.3:7000"
+    app.add_connection("10.0.3.3", "7000", "Cy", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)
+    frame = seal("only once", SHARED_PW)
+    app.events.received("10.0.3.3", 51000, frame)
+    app.events.received("10.0.3.3", 51001, frame)
+    assert pump(tk_root, lambda: notices(app))
+    assert notices(app) == ["Ignored a repeated message from Cy"]
+    assert [m.text for m in app.store.messages()] == ["only once"]
+    assert app.sounds.played.count("received") == 1  # a dropped message makes no sound
+    # Our own sealed message bounced back at us is a repeat too.
+    app.send("mine")
+    assert pump(tk_root, lambda: any(m.direction == "out" for m in app.store.messages()))
+    assert notices(app) == []  # the redraw for the sent message
+    app.events.received("10.0.3.3", 51002, sent[0][2])
+    assert pump(tk_root, lambda: notices(app))
+    assert notices(app) == ["Ignored a repeated message from Cy"]
+    assert [m.text for m in app.store.messages() if m.direction == "in"] == ["only once"]
+
+
+def test_old_message_dropped_with_notice(app, tk_root):
+    key = "10.0.3.4:7000"
+    app.add_connection("10.0.3.4", "7000", "", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)
+    app.events.received("10.0.3.4", 51000, seal("ancient", SHARED_PW, ts=int(time.time()) - 31 * 86400))
+    assert pump(tk_root, lambda: notices(app))
+    assert notices(app) == [f"Ignored an old (replayed?) message from {key}"]
+    assert app.store.messages() == []
+
+
+def test_current_password_forgets_old_one(app, tk_root):
+    key = "10.0.3.5:7000"
+    app.add_connection("10.0.3.5", "7000", "", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)
+    set_password_via_dialog(app, key, OTHER_PW)  # SHARED_PW is now the previous one
+    app.events.received("10.0.3.5", 51000, seal("still old", SHARED_PW))
+    assert pump(tk_root, lambda: "still old" in log_text(app))
+    assert app.store.connections()[0].old_password == SHARED_PW
+    app.events.received("10.0.3.5", 51001, seal("switched", OTHER_PW))
+    assert pump(tk_root, lambda: "switched" in log_text(app))
+    assert app.store.connections()[0].old_password == ""
+    app.events.received("10.0.3.5", 51002, seal("too late", SHARED_PW))
+    assert pump(tk_root, lambda: "[invalid decryption" in log_text(app))
+
+
+def make_unreadable(app, key):
+    ip, port = key.split(":")
+    conn = sqlite3.connect(app.store.db_path)
+    with conn:
+        conn.execute("UPDATE connections SET password = 'e1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' "
+                     "WHERE ip = ? AND port = ?", (ip, int(port)))
+    conn.close()
+    app.connections.reload()
+
+
+def test_unreadable_password_blocks_send(app, dialogs, monkeypatch):
+    sent = capture_sends(monkeypatch)
+    key = "10.0.3.6:7000"
+    app.add_connection("10.0.3.6", "7000", "", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)
+    make_unreadable(app, key)
+    assert app.store.connections()[0].password_unreadable
+    app.message_input._text.insert("1.0", "keep me")
+    app.message_input.submit()
+    assert errors(dialogs) == [("showerror", "Error", f"Can't read the saved password for {key}: "
+                                                      "right-click the user and set it again")]
+    assert app.message_input.text == "keep me"
+    assert sent == []
+    assert app.badge.label.cget("text") == SOME_TEXT
+
+
+def test_send_failed_unreadable_shows_password_copy(app, tk_root, dialogs):
+    app.add_connection("10.0.3.7", "7000", "Dee", CORAL)
+    failed = Message("2026-12-07 10:00:00", "10.0.3.7", 7000, "x", "out", "failure")
+    app.events.queue.put(("send_failed", failed, UnreadablePasswordError("10.0.3.7:7000")))
+    assert pump(tk_root, lambda: errors(dialogs))
+    assert errors(dialogs) == [("showerror", "Error", "Can't read the saved password for Dee: "
+                                                      "right-click the user and set it again")]
+
+
+def test_badge_and_flash_follow_passwords(app):
+    badge = app.badge
+    assert badge.label.cget("text") == ALL_TEXT
+    header = list(app.log_heading.master.winfo_children())
+    lock = next(w for w in header if w.winfo_class() == "TButton" and str(w.cget("text")) == "Lock")
+    assert header.index(badge) == header.index(lock) + 1
+    key = "10.0.3.8:7000"
+    app.add_connection("10.0.3.8", "7000", "", CORAL)
+    assert badge.label.cget("text") == SOME_TEXT
+    before = app._flash_on
+    app._toggle_flash()
+    assert app._flash_on is not before
+    assert app.connection_list._flash is app._flash_on and badge._flash is app._flash_on
+    set_password_via_dialog(app, key, SHARED_PW)
+    assert badge.label.cget("text") == ALL_TEXT
+    assert sum("_toggle_flash" in s for s in pending_after_scripts(app.root)) == 1
+
+
+def test_close_cancels_flash_timer(app):
+    assert any("_toggle_flash" in s for s in pending_after_scripts(app.root))
+    app.close()
+    assert not any("_toggle_flash" in s for s in pending_after_scripts(app.root))
+    app.close()  # still safe twice
+
+
+def test_old_seen_ids_pruned_at_load(tk_root, store, dialogs):
+    store.add_seen("ancient", "2000-01-01 00:00:00")
+    store.add_seen("recent", messaging.now())
+    app = ChatApp(tk_root, store, StubSounds())
+    try:
+        assert not store.is_seen("ancient") and store.is_seen("recent")
     finally:
         _close(app, tk_root)

@@ -7,9 +7,12 @@ from conftest import TEST_PW as PW
 from test_app import StubSounds, _close, log_text, pump, show, start_server_on_free_port
 
 from chatter.app import ChatApp
+from chatter.connection_list import ALL_LOGS
+from chatter.encryption_badge import ALL_TEXT
 from chatter.network import send_message
 from chatter.storage import Message
 from chatter.vault import DB_KEY_SETTING
+from chatter.widgets import NO_RECIPIENT
 
 
 @pytest.fixture
@@ -19,6 +22,7 @@ def make_app(tk_root, store, dialogs):
     def make(password=PW):
         if not password:
             store.reset_encrypted_data()  # no vault yet: the create view comes first
+        store.vault = None  # as at startup: the lock password opens the vault
         app = ChatApp(tk_root, store, StubSounds())
         apps.append(app)
         app.lock.start()  # as main() does
@@ -122,8 +126,10 @@ def test_lock_button_locks(unlocked):
 
 
 def test_header_order_after_freeze(unlocked):
-    texts = [str(w.cget("text")) for w in unlocked.log_heading.master.winfo_children()]
+    children = unlocked.log_heading.master.winfo_children()
+    texts = [str(w.cget("text")) for w in children if w.winfo_class() != "TFrame"]
     assert texts[-2:] == ["Freeze", "Lock"]
+    assert children[-1] is unlocked.badge  # the encryption badge comes right after Lock
 
 
 def test_enter_while_locked_does_not_send(make_app, tk_root, monkeypatch):
@@ -265,6 +271,83 @@ def test_firewall_help_uses_listen_port_and_closes_on_lock(unlocked, tk_root):
     assert unlocked.open_firewall_help() is dialog  # one at a time
     unlocked.lock.lock()
     assert not dialog.winfo_exists()
+
+
+def seed(store):
+    """A connection with a nickname and one message, written through the vault."""
+    store.save_connection("10.0.4.1", 7000, "#FF7B72", "Alice")
+    store.save_message(Message("2026-12-07 10:00:00", "10.0.4.1", 7000, "top secret", "in"))
+
+
+def test_nothing_loaded_before_first_unlock(make_app, store):
+    seed(store)
+    app = make_app()  # the vault is closed until the lock password is entered
+    assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS,)
+    assert log_text(app).strip() == ""
+    app._poll()  # the poll loop does nothing while the vault is closed
+    app.refresh()
+    assert log_text(app).strip() == ""
+
+
+def test_unlock_loads_data(make_app, store):
+    seed(store)
+    app = make_app()
+    assert app.lock.try_unlock(PW)
+    assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS, "Alice")
+    assert "Alice: top secret" in log_text(app)
+    app.lock.lock()
+    assert app.lock.try_unlock(PW)  # a later unlock does not load again
+    assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS, "Alice")
+
+
+def test_reset_clears_everything_decrypted(make_app, store, tk_root):
+    seed(store)
+    app = make_app()
+    assert app.lock.try_unlock(PW)
+    start_server_on_free_port(app)
+    app.select_log_filter("10.0.4.1:7000")
+    assert "Alice: top secret" in log_text(app)
+    assert "Alice" in app.connection_list.listbox.get(0, "end")
+    assert app.message_input.recipient_label.cget("text") == "To: Alice"
+    app.lock.lock()
+    app.lock._ask_reset = lambda: True
+    assert app.lock.reset()
+    assert not app.server.is_running
+    assert log_text(app).strip() == ""
+    assert app.connection_list.listbox.get(0, "end") == (ALL_LOGS,)
+    assert app.target is None
+    assert app.message_input.recipient_label.cget("text") == NO_RECIPIENT
+    assert app.log_heading.cget("text") == "Logs for: All Messages"
+    assert app.badge.label.cget("text") == ALL_TEXT
+    assert not app.keyring.has_unreadable("10.0.4.1:7000") and app.keyring._snapshot() == ({}, {})
+    new_pw = "Brand-New-Pass-9"
+    assert app.lock.create_password(new_pw, new_pw) is None
+    tk_root.update()
+    assert "top secret" not in log_text(app)
+    names = app.connection_list.listbox.get(0, "end")
+    assert "Alice" not in names
+    assert names == (ALL_LOGS, "10.0.4.1:7000")  # fresh data loaded after the reset
+
+
+def test_lock_closes_password_dialog(unlocked):
+    unlocked.add_connection("10.0.4.2", "7000", "", "#FF7B72")
+    dialog = unlocked.set_connection_password("10.0.4.2:7000")
+    dialog.withdraw()
+    assert unlocked.dialogs.get("password") is dialog
+    unlocked.lock.lock()
+    assert not dialog.winfo_exists()
+
+
+def test_password_dialog_follows_the_connection(unlocked):
+    unlocked.add_connection("10.0.4.3", "7000", "Ann", "#FF7B72")
+    unlocked.add_connection("10.0.4.4", "7000", "Bob", "#79C0FF")
+    first = unlocked.set_connection_password("10.0.4.3:7000")
+    first.withdraw()
+    assert unlocked.set_connection_password("10.0.4.3:7000") is first  # one at a time
+    second = unlocked.set_connection_password("10.0.4.4:7000")
+    second.withdraw()
+    assert not first.winfo_exists()
+    assert second.title() == "Set Password: Bob"
 
 
 def test_connect_help_shows_listen_port_and_closes_on_lock(unlocked):

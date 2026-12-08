@@ -1,6 +1,8 @@
 """The chat window: builds the UI and ties it to storage, network and sound."""
+import datetime
 import sqlite3
 import sys
+import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
@@ -12,23 +14,28 @@ from chatter.connection_form import ConnectionForm
 from chatter.connection_list import ConnectionList
 from chatter.connections import Connections
 from chatter.dialogs import Dialogs
+from chatter.encryption_badge import EncryptionBadge
 from chatter.firewall_help import FirewallHelpDialog, parse_port
-from chatter.keyring import KeyRing
+from chatter.keyring import Decoded, KeyRing, UnreadablePasswordError
 from chatter.lock_screen import LockScreen
 from chatter.lock_settings import LockSettingsDialog
 from chatter.log_view import LogView
 from chatter.menus import SettingsMenu, command_menu, install_menubar
 from chatter.messaging import MessageEvents
 from chatter.network import ChatServer
+from chatter.password_dialog import PasswordDialog
 from chatter.server_panel import ServerPanel
 from chatter.sound import Sounds
-from chatter.storage import ChatStore, Message
+from chatter.storage import ChatStore, Connection, Message
 from chatter.theme import Preferences, apply_theme, current_palette
 from chatter.title_flasher import TitleFlasher
 from chatter.widgets import MessageInput
 
 DRAIN_MS = 100
 POLL_MS = 1000
+FLASH_MS = 2000  # unencrypted rows and the badge: 2 s on, 2 s off
+SEEN_DAYS = 30  # message ids are remembered this long (older messages are dropped anyway)
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # messaging.now()
 SEND_JOIN_SECONDS = 5.0  # network.send_message's own timeout
 HEADING_FONT = ("Helvetica", 12, "bold")
 LOCK_KEYS = ("<Control-l>", "<Control-L>")  # Caps Lock gives the capital
@@ -46,25 +53,30 @@ class ChatApp:
         self.root = root
         self.store = store
         self.sounds = sounds
-        self.events = MessageEvents(KeyRing())
+        self.keyring = KeyRing()  # connection passwords for the network threads
+        self.events = MessageEvents(self.keyring)
         self.server = ChatServer(self.events.received, self.events.server_error)
         self.flasher = TitleFlasher(root, APP_TITLE)
         self.dialogs = Dialogs()
         self.prefs = Preferences(store)
         self.target: str | None = None  # "ip:port" that Send goes to
+        self._loaded = False  # connections and messages are read after the first unlock
+        self._flash_on = False
+        self._flash_job: str | None = None
         self.connections = Connections(
             store, on_added=self._on_connection_added, on_deleted=self._on_connection_deleted,
-            on_changed=self._on_connection_changed, is_locked=lambda: self.lock.is_locked)
-        self.connections.repair_colors()
+            on_changed=self._on_connection_changed, is_locked=lambda: self.lock.is_locked,
+            keyring=self.keyring, on_reload=self._on_connections_reloaded)
         apply_theme(self.prefs.theme)  # before any widget exists
         self._build()
         self.connections.attach(self.connection_list, self.connection_form)
-        self.connections.reload()
         self.set_log_font_size(self.prefs.log_font_size)
         self.set_list_font_size(self.prefs.list_font_size)
-        self.select_log_filter(None)
+        if store.vault is not None:  # already open (tests); main() opens it at the first unlock
+            self._on_unlock()
         self._drain_job = root.after(DRAIN_MS, self._drain_events)
         self._poll_job = root.after(POLL_MS, self._poll)  # the only poll loop (F5)
+        self._flash_job = root.after(FLASH_MS, self._toggle_flash)  # rows and badge share it
 
     # Building
     def _build(self) -> None:
@@ -88,7 +100,8 @@ class ChatApp:
         self._build_server_group(frame)
         self._build_connection_group(frame)
         # Unlocked until main() calls lock.start(); locking closes any open dialog.
-        self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all)
+        self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all,
+                               on_unlock=self._on_unlock, on_reset=self._on_reset)
         self.menubar = install_menubar(root, [
             ("Settings", self._make_settings_menu),
             ("Help", lambda bar: command_menu(bar, [("How to Connect…", self.open_connect_help),
@@ -101,7 +114,8 @@ class ChatApp:
             row=0, column=0, padx=(10, 5), pady=(10, 5), sticky="w")
         self.connection_list = ConnectionList(frame, self.select_log_filter, self.set_connection_color,
                                               on_rename=self.rename_connection,
-                                              on_delete=self.delete_connection)
+                                              on_delete=self.delete_connection,
+                                              on_set_password=self.set_connection_password)
         self.connection_list.grid(row=1, column=0, padx=(10, 5), sticky="nsew")
 
     def _build_log_panel(self, frame: ttk.Frame) -> None:
@@ -115,6 +129,8 @@ class ChatApp:
         self._freeze_trace = self.freeze.trace_add("write", self._on_freeze_changed)
         ttk.Checkbutton(header, text="Freeze", variable=self.freeze).pack(side="left", padx=5)
         ttk.Button(header, text="Lock", command=lambda: self.lock.lock()).pack(side="left", padx=5)
+        self.badge = EncryptionBadge(header)
+        self.badge.pack(side="left", padx=(10, 0))
 
         body = ttk.Frame(frame)
         body.grid(row=1, column=1, padx=(5, 10), sticky="nsew")
@@ -161,7 +177,8 @@ class ChatApp:
         apply_theme(name)
         palette = current_palette()
         self.server_panel.restyle()
-        for widget in (self.log_view, self.connection_list, self.message_input, self.connection_form):
+        for widget in (self.log_view, self.connection_list, self.message_input, self.connection_form,
+                       self.badge):
             widget.set_palette(palette)
         self._update_heading()
         self._update_recipient()
@@ -186,6 +203,26 @@ class ChatApp:
     def open_firewall_help(self) -> FirewallHelpDialog:
         return self.dialogs.open("firewall", lambda: FirewallHelpDialog(self.root, self._listen_port()))
 
+    def set_connection_password(self, key: str) -> PasswordDialog:
+        """Open Set Password for `key` (one at a time; locking closes it)."""
+        current = self.dialogs.get("password")
+        if current is not None and current.winfo_exists() and current.conn_key != key:
+            current.destroy()  # Set Password for another connection replaces it
+
+        def make() -> PasswordDialog:
+            dialog = PasswordDialog(self.root, self.connections.name_for(key),
+                                    lambda password: self._save_password(key, password))
+            dialog.conn_key = key
+            return dialog
+
+        return self.dialogs.open("password", make)
+
+    def _save_password(self, key: str, password: str) -> None:
+        if self.lock.is_locked or not self.connections.set_password(key, password):
+            return
+        if password:
+            self.retry_undecrypted(key.split(":")[0])
+
     def _listen_port(self) -> int:
         panel = self.server_panel
         return panel.port or parse_port(panel.port_entry.get().strip()) or DEFAULT_PORT
@@ -194,9 +231,12 @@ class ChatApp:
     def send(self, text: str) -> bool:
         """Send `text` to the recipient (shown as "To: ..." under the message box)
         on a worker thread (F9). Returns False, so the input keeps the text, when
-        there is no recipient."""
+        there is no recipient or its saved password can't be read (never sent as plain text)."""
         if self.target is None:
             messagebox.showerror("Error", "Select who to send to in the Connections list first.")
+            return False
+        if self.keyring.has_unreadable(self.target):
+            messagebox.showerror("Error", self._unreadable_text(self.target))
             return False
         ip, port = self.target.split(":")
         self.events.send(ip, int(port), text)
@@ -215,20 +255,37 @@ class ChatApp:
             self.message_input.set_recipient(self.connections.name_for(key),
                                              self.store.connection_colors().get(key))
 
+    def _unreadable_text(self, key: str) -> str:
+        return (f"Can't read the saved password for {self.connections.name_for(key)}: "
+                "right-click the user and set it again")
+
+    def _sender_name(self, ip: str, conn_key: str | None) -> str:
+        """For notices: the connection's nickname, else "ip:port"; the bare IP
+        when no connection has that IP."""
+        key = conn_key or self.store.key_for_ip(ip)
+        return self.connections.name_for(key) if key else ip
+
     def _drain_events(self) -> None:
         try:
-            batch = self.events.take()
-            if batch:
-                self._apply_events(batch)
+            if self.store.vault is not None:  # nothing can be saved while the vault is closed
+                batch = self.events.take()
+                if batch:
+                    self._apply_events(batch)
         finally:
             self._drain_job = self.root.after(DRAIN_MS, self._drain_events)
 
     def _apply_events(self, batch: list[tuple]) -> None:
-        notices, failures, saved = [], [], False
+        notices, failures, saved, reload = [], [], False, False
         for kind, payload, *rest in batch:
             if kind == "server_error":
                 notices.append(payload)
                 continue
+            if kind == "received":
+                drop, forget_old = self._check_received(payload, rest[0])
+                if drop:
+                    notices.append(drop)
+                    continue
+                reload = forget_old or reload
             problem = self._save(payload)  # one bad save doesn't drop the rest of the batch
             saved = saved or problem is None
             if problem:
@@ -237,23 +294,88 @@ class ChatApp:
                 self.sounds.play("received")
                 self.flasher.start()
             elif kind == "sent":
+                if rest[0]:  # the id of a sealed message: a copy bounced back is a repeat
+                    self._remember_id(rest[0], payload.timestamp)
                 self.sounds.play("sent")
             else:  # "send_failed"
-                failures.append(rest[0])
+                failures.append((payload, rest[0]))
+        if reload:
+            self.connections.reload()
         if saved and not self.freeze.get():
             self.refresh()
         for text in notices:
             self.log_view.append_notice(text)
-        for error in failures:
-            messagebox.showerror("Error", f"Failed to send message: {error}")
+        for message, error in failures:
+            if isinstance(error, UnreadablePasswordError):
+                messagebox.showerror("Error", self._unreadable_text(f"{message.ip}:{message.port}"))
+            else:
+                messagebox.showerror("Error", f"Failed to send message: {error}")
+
+    def _check_received(self, message: Message, decoded: Decoded) -> tuple[str | None, bool]:
+        """(notice, forget_old): a notice means drop the message (too old or a repeat);
+        forget_old means the sender's previous password was just forgotten."""
+        sender = (message.ip, decoded.conn_key)
+        if decoded.status == "too_old":
+            return f"Ignored an old (replayed?) message from {self._sender_name(*sender)}", False
+        if decoded.msg_id:
+            if self._is_seen(decoded.msg_id):
+                return f"Ignored a repeated message from {self._sender_name(*sender)}", False
+            self._remember_id(decoded.msg_id, message.timestamp)
+        if decoded.status != "success" or decoded.used_old or not decoded.conn_key:
+            return None, False
+        # The peer has switched to the current password: forget the previous one.
+        conn = next((c for c in self.store.connections() if c.key == decoded.conn_key), None)
+        if conn is None or not conn.old_password:
+            return None, False
+        try:
+            self.store.forget_old_password(conn.ip, conn.port)
+        except sqlite3.Error:
+            return None, False
+        return None, True
+
+    def _is_seen(self, msg_id: str) -> bool:
+        try:
+            return self.store.is_seen(msg_id)
+        except sqlite3.Error as e:  # can't tell: keep the message rather than lose it
+            print(f"Could not check message id: {e}", file=sys.stderr)
+            return False
+
+    def _remember_id(self, msg_id: str, at: str) -> None:
+        try:
+            self.store.add_seen(msg_id, at)
+        except sqlite3.Error as e:
+            print(f"Could not remember message id: {e}", file=sys.stderr)
 
     def _save(self, message: Message) -> str | None:
         """Save one message; returns a problem description instead of raising."""
         try:
             self.store.save_message(message)
-        except sqlite3.Error as e:
+        except (sqlite3.Error, RuntimeError) as e:  # RuntimeError: the vault is closed
             return f"Could not save message for {message.ip}:{message.port}: {e}"
         return None
+
+    def retry_undecrypted(self, ip: str) -> None:
+        """Try the current passwords on every undecrypted message from `ip`;
+        the ones that open become normal messages."""
+        resolved = False
+        for message in self.store.undecrypted_messages(ip):
+            if message.payload is None:  # the saved frame itself can't be read
+                continue
+            decoded = self.keyring.decode(ip, message.payload, _epoch(message.timestamp))
+            if decoded.status != "success" or not decoded.conn_key:
+                continue
+            port = int(decoded.conn_key.rpartition(":")[2])
+            try:
+                self.store.resolve_message(message.id, decoded.text, port)
+            except sqlite3.Error as e:
+                self.log_view.append_notice(f"Could not save message for {ip}:{port}: {e}")
+                continue
+            if decoded.msg_id:
+                self._remember_id(decoded.msg_id, message.timestamp)
+            resolved = True
+        if resolved:
+            self.log_view.clear()  # same ids, new text: LogView would skip the redraw
+            self.refresh()
 
     def _on_freeze_changed(self, *_) -> None:
         if not self.freeze.get():
@@ -267,6 +389,49 @@ class ChatApp:
 
     def toggle_server(self) -> None:
         self.server_panel.toggle()
+
+    # Unlocking, reset and the encryption state
+    def _on_unlock(self) -> None:
+        """Read connections and messages, the first time the vault is open only
+        (later unlocks find them loaded; the server kept saving while locked)."""
+        if self._loaded:
+            return
+        self._loaded = True
+        self.connections.repair_colors()
+        self.connection_form.color.set(self.connections.next_free_color())
+        self.connections.reload()
+        cutoff = datetime.datetime.now() - datetime.timedelta(days=SEEN_DAYS)
+        try:
+            self.store.prune_seen(cutoff.strftime(TIME_FORMAT))
+        except sqlite3.Error as e:
+            print(f"Could not prune message ids: {e}", file=sys.stderr)
+        self.select_log_filter(None)
+
+    def _on_reset(self) -> None:
+        """Forgotten lock password: the data is wiped, so drop everything decrypted
+        that is still on screen or in memory; the next unlock loads afresh."""
+        if self.server.is_running:
+            self.server_panel.toggle()
+        self.events.take()  # received before the reset: there is no vault to save them in
+        self._loaded = False
+        self.keyring.update([])
+        self.log_view.clear()
+        self.connection_list.set_connections([])
+        self._on_connections_reloaded([])
+        self.set_target(None)
+        self._update_heading()
+
+    def _on_connections_reloaded(self, conns: list[Connection]) -> None:
+        self.badge.set_state(all(c.encrypted for c in conns))
+
+    def _toggle_flash(self) -> None:
+        """Unencrypted rows and the badge alternate every FLASH_MS, in step."""
+        if self._flash_job is not None:
+            self.root.after_cancel(self._flash_job)  # one timer, even if called directly
+        self._flash_on = not self._flash_on
+        self.connection_list.set_flash(self._flash_on)
+        self.badge.set_flash(self._flash_on)
+        self._flash_job = self.root.after(FLASH_MS, self._toggle_flash)
 
     # Connections (the flows live in chatter.connections)
     def add_connection(self, ip: str, port_text: str, nickname: str = "", color: str = "") -> None:
@@ -308,7 +473,10 @@ class ChatApp:
         self.refresh()
 
     def refresh(self) -> None:
-        """Redraw the log for the current filter (LogView skips unchanged redraws)."""
+        """Redraw the log for the current filter (LogView skips unchanged redraws).
+        Nothing is read while the vault is closed."""
+        if self.store.vault is None:
+            return
         key = self.connection_list.selected()
         ip = key.split(":")[0] if key else None
         self.log_view.show(self.store.messages(ip, limit=self.log_view.limit),
@@ -356,14 +524,18 @@ class ChatApp:
         Safe to call twice and after the window has been destroyed."""
         self.server.stop()
         self.events.join_senders(SEND_JOIN_SECONDS)
-        for kind, payload, *_ in self.events.take():  # saves only: the window may be gone
-            if kind != "server_error" and (problem := self._save(payload)):
+        for kind, payload, *rest in self.events.take():  # saves only: the window may be gone
+            if kind == "server_error" or kind == "received" and self._check_received(payload, rest[0])[0]:
+                continue  # repeats and old messages are dropped here too
+            if kind == "sent" and rest[0]:
+                self._remember_id(rest[0], payload.timestamp)
+            if problem := self._save(payload):
                 print(problem, file=sys.stderr)
         try:
             self.dialogs.close_all()
             self.lock.stop()
             self.root.config(menu="")
-            for job in (self._drain_job, self._poll_job):
+            for job in (self._drain_job, self._poll_job, self._flash_job):
                 if job is not None:
                     self.root.after_cancel(job)
             for sequence in ROOT_BINDINGS:
@@ -373,4 +545,12 @@ class ChatApp:
             self.flasher.stop()
         except tk.TclError:
             pass  # the window is already destroyed
-        self._drain_job = self._poll_job = self._freeze_trace = None
+        self._drain_job = self._poll_job = self._flash_job = self._freeze_trace = None
+
+
+def _epoch(timestamp: str) -> float:
+    """A saved local timestamp as Unix seconds (now if it can't be parsed)."""
+    try:
+        return datetime.datetime.strptime(timestamp, TIME_FORMAT).timestamp()
+    except ValueError:
+        return time.time()

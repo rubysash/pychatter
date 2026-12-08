@@ -7,7 +7,8 @@ from chatter.colors import is_readable, is_valid_hex, next_unused_color
 from chatter.config import CONNECTION_COLORS
 from chatter.connection_form import ConnectionForm
 from chatter.connection_list import ConnectionList
-from chatter.storage import ChatStore
+from chatter.keyring import KeyRing
+from chatter.storage import ChatStore, Connection
 
 
 class Connections:
@@ -16,16 +17,21 @@ class Connections:
     Call `attach()` once the widgets exist. `on_added(key)`, `on_deleted(key)`
     and `on_changed()` (a color or nickname changed) let the window update its
     log, heading and recipient. While `is_locked()` no confirmed delete or
-    rename runs and no dialog naming a connection is shown."""
+    rename runs and no dialog naming a connection is shown. Every `reload()`
+    hands the connections to `keyring` (for the network threads) and to
+    `on_reload(conns)`."""
 
     def __init__(self, store: ChatStore, on_added: Callable[[str], None],
                  on_deleted: Callable[[str], None], on_changed: Callable[[], None],
-                 is_locked: Callable[[], bool]):
+                 is_locked: Callable[[], bool], keyring: KeyRing | None = None,
+                 on_reload: Callable[[list[Connection]], None] | None = None):
         self.store = store
         self._is_locked = is_locked
         self._on_added = on_added
         self._on_deleted = on_deleted
         self._on_changed = on_changed
+        self._keyring = keyring
+        self._on_reload = on_reload or (lambda conns: None)
         self._list: ConnectionList | None = None
         self._form: ConnectionForm | None = None
 
@@ -84,6 +90,17 @@ class Connections:
         self.reload()
         self._on_changed()
 
+    def set_password(self, key: str, password: str) -> bool:
+        """Save the connection password ("" removes it). False on DB error."""
+        ip, port = key.split(":")
+        try:
+            self.store.set_password(ip, int(port), password)
+        except sqlite3.Error as e:
+            messagebox.showerror("Database Error", f"Failed to save password: {e}")
+            return False
+        self.reload()
+        return True
+
     def name_for(self, key: str) -> str:
         """The connection's nickname, else `key`."""
         return self.store.connection_names().get(key, key)
@@ -118,4 +135,8 @@ class Connections:
         return next_unused_color(c.color for c in self.store.connections())
 
     def reload(self) -> None:
-        self._list.set_connections(self.store.connections())
+        conns = self.store.connections()  # in id order: the keyring tries passwords in this order
+        if self._keyring is not None:
+            self._keyring.update(conns)
+        self._list.set_connections(conns)
+        self._on_reload(conns)
