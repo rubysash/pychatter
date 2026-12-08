@@ -43,8 +43,7 @@ class LockScreen:
         self._content = content
         self._store = store
         self._on_lock = on_lock
-        self._locked = False
-        self._failures = 0
+        self._locked, self._failures, self._prior_focus = False, 0, ""
         self._idle_job: str | None = None
         self._backoff_job: str | None = None
         self._bindings: list[tuple[str, str]] = []
@@ -132,13 +131,15 @@ class LockScreen:
         self._remember_cell()
         self._content.grid_remove()
         self._locked = True
+        self._prior_focus = str(self._root.tk.call("focus", "-lastfor", self._root))
         self._cancel_idle()
+        self._clear_entries()
         try:
             creating = not self._store.get_setting(auth.PASSWORD_KEY)
         except Exception:
             creating = False
-        self._error.configure(text="")
-        self._create_error.configure(text="")
+        for label in (self._error, self._create_error):
+            label.configure(text="")
         self._show_view(creating)
         self._frame.grid(sticky="nsew", **self._cell_opts)
         self._frame.tkraise()
@@ -147,14 +148,25 @@ class LockScreen:
             self._on_lock()
 
     def _unlock(self) -> None:
-        self._locked = False
-        self._failures = 0
+        self._locked, self._failures = False, 0
         self._cancel_backoff()
-        for entry in (self._entry, *self._create_entries):
-            entry.delete(0, "end")
+        self._clear_entries()
         self._frame.grid_remove()
         self._content.grid()
+        self._restore_focus()
         self._restart_idle()
+
+    def _clear_entries(self) -> None:
+        for entry in (self._entry, *self._create_entries):
+            entry.delete(0, "end")
+
+    def _restore_focus(self) -> None:
+        """Put focus back in the content, never on a (now hidden) lock widget."""
+        self._root.update_idletasks()  # map the content first; Tk ignores focus on unmapped widgets
+        path, content = self._prior_focus, str(self._content)
+        inside = path == content or path.startswith(content + ".")
+        ok = inside and self._root.tk.call("winfo", "exists", path)
+        (self._root.nametowidget(path) if ok else self._content).focus_set()
 
     # ---- back-off ---------------------------------------------------
     def _begin_backoff(self, seconds: int) -> None:
@@ -249,6 +261,8 @@ class LockScreen:
             self._tag_widgets(child)
 
     def _on_enter_key(self, _event: tk.Event | None = None) -> str:
+        if not self._locked:
+            return "break"
         if self._create_view.winfo_manager():
             return self._submit_create()
         return self._submit_unlock()
@@ -288,7 +302,7 @@ class LockScreen:
         shown.grid(row=1, column=0)
 
     def _submit_unlock(self, _event: tk.Event | None = None) -> str:
-        if self._backoff_job is not None:
+        if not self._locked or self._backoff_job is not None:
             return "break"
         self.try_unlock(self._entry.get())
         return "break"

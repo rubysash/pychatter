@@ -34,10 +34,6 @@ def parts(tk_root, store):
     tk_root.grid_columnconfigure(0, weight=0)
 
 
-def entries(lock):
-    return lock._entries
-
-
 def test_start_without_password_shows_create_view(tk_root, parts):
     lock, content, _, _ = parts
     lock.start()
@@ -330,3 +326,58 @@ def test_storage_errors_at_construction_and_start_fail_closed(tk_root, store, mo
         assert lock.is_locked
     finally:
         lock.stop()
+
+
+def focus_path(root):
+    return str(root.tk.call("focus", "-lastfor", root))
+
+
+def test_focus_leaves_lock_entry_after_unlock(tk_root, parts):
+    lock, content, text = locked(parts, tk_root)
+    lock.try_unlock(PW)
+    tk_root.update()
+    assert focus_path(tk_root) != str(lock._entry)
+    assert focus_path(tk_root).startswith(str(content))
+    lock.lock()
+    lock._entry.insert(0, "stray")
+    lock.try_unlock(PW)
+    assert lock._entry.get() == ""
+
+
+def test_focus_restored_to_previous_widget(tk_root, parts):
+    lock, _, text = locked(parts, tk_root)
+    lock.try_unlock(PW)
+    tk_root.update()
+    text.focus_set()
+    lock.lock()
+    lock.try_unlock(PW)
+    assert focus_path(tk_root) == str(text)
+
+
+def test_lock_clears_leftover_entry_text(tk_root, parts):
+    lock, _, _ = locked(parts, tk_root)
+    lock.try_unlock(PW)
+    lock._entry.insert(0, "leftover")
+    lock.lock()
+    assert lock._entry.get() == ""
+
+
+def test_enter_handler_is_noop_when_unlocked(tk_root, parts):
+    lock, _, _ = locked(parts, tk_root)
+    lock.try_unlock(PW)
+    lock._on_enter_key()
+    lock._submit_unlock()
+    assert lock._failures == 0
+    assert str(lock._entry["state"]) == "normal"
+    assert lock._error["text"] == ""
+
+
+@pytest.mark.focus
+def test_typing_after_unlock_lands_in_content(tk_root, parts):
+    lock, _, text = locked(parts, tk_root)
+    tk_root.focus_force()
+    lock.try_unlock(PW)
+    pump(tk_root, 0.05)
+    tk_root.focus_get().event_generate("<KeyPress>", keysym="a")
+    pump(tk_root, 0.05)
+    assert lock._entry.get() == ""
