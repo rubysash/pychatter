@@ -1,6 +1,6 @@
 # Hostnames, IPv4 and IPv6 for connections (v2.4.0) — design
 
-Status: draft · 2026-12-08
+Status: approved in conversation · 2026-12-08
 
 ## Intent
 
