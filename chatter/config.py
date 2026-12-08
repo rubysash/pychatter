@@ -1,4 +1,11 @@
 # config.py
+from pathlib import Path
+
+# DB and sound files live next to the app, never relative to the cwd.
+APP_DIR = Path(__file__).resolve().parent.parent
+DB_PATH = APP_DIR / "chat_app.db"
+SOUND_DIR = APP_DIR
+
 APP_VERSION = "1.1.0"
 APP_NAME = "Chat Application"
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"

@@ -3,7 +3,6 @@ import webbrowser
 import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
-import sqlite3
 import threading
 import queue
 import socket
@@ -15,10 +14,14 @@ import pygame
 
 
 # Import the config file
-from config import (
-    APP_TITLE, CONNECTION_COLORS, DEFAULT_PORT, LOG_BG, UI_COLORS, WCAG_AA, WCAG_AAA,
+from chatter.config import (
+    APP_TITLE, CONNECTION_COLORS, DB_PATH, DEFAULT_PORT, LOG_BG, UI_COLORS, WCAG_AA, WCAG_AAA,
 )
+from chatter.storage import ChatStore, Message
 
+
+# Storage (Task 7 removes this module-level instance)
+store = ChatStore(DB_PATH)
 
 # Global variables for message history
 message_history = []
@@ -38,16 +41,8 @@ latest_log_timestamp = None
 
 # Colors
 def fetch_connection_colors():
-    """
-    Fetch the connection colors from the database.
-    Returns a dictionary mapping 'ip:port' to the assigned color.
-    """
-    conn = sqlite3.connect("chat_app.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT ip, port, color FROM connections")
-    connection_colors = {f"{ip}:{port}": color for ip, port, color in cursor.fetchall()}
-    conn.close()
-    return connection_colors
+    """Map 'ip:port' to its assigned color."""
+    return store.connection_colors()
 
 def relative_luminance(hex_color):
     """WCAG 2.x relative luminance of a #RRGGBB color."""
@@ -78,7 +73,7 @@ def color_name_for(hex_color):
 
 def next_unused_color():
     """Return the hex of the first palette color no saved connection uses yet."""
-    used = {(color or "").lower() for _, _, color in get_connections()}
+    used = {(c.color or "").lower() for c in store.connections()}
     for value in CONNECTION_COLORS.values():
         if value.lower() not in used:
             return value
@@ -92,10 +87,10 @@ def ensure_connection_colors():
     color, a legacy color name, or a color below WCAG AA contrast on the log
     background are given the next unused palette color.
     """
-    for ip, port, color in get_connections():
-        if is_valid_hex(color) and contrast_ratio(color) >= WCAG_AA:
+    for c in store.connections():
+        if is_valid_hex(c.color) and contrast_ratio(c.color) >= WCAG_AA:
             continue
-        save_connection(ip, port, next_unused_color())
+        save_connection(c.ip, c.port, next_unused_color())
 
 def setup_color_menu(connections_listbox, log_text, current_log_label, custom_dropdown):
     """
@@ -157,54 +152,6 @@ def initialize_color_tags(log_text):
         log_text.tag_configure("white bold", foreground="#FFFFFF", font="TkDefaultFont 10 bold")
 
 
-# SQLite Database Setup
-def init_db():
-    conn = sqlite3.connect("chat_app.db")
-    cursor = conn.cursor()
-
-    # Check if the connections table exists
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS connections (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ip TEXT,
-        port INTEGER,
-        color TEXT,
-        UNIQUE(ip, port)
-    )
-    """)
-
-    # Ensure the messages table exists with its current schema
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        timestamp TEXT,
-        ip TEXT,
-        port INTEGER,
-        message TEXT,
-        delivery_status TEXT DEFAULT 'success'
-    )
-    """)
-
-    conn.commit()
-    conn.close()
-
-# only used if we need to update, kept for knowledge
-def update_db_schema():
-    conn = sqlite3.connect("chat_app.db")
-    cursor = conn.cursor()
-
-    # Check if the delivery_status column exists, and add it if not
-    cursor.execute("PRAGMA table_info(messages)")
-    columns = cursor.fetchall()
-    if not any(column[1] == "delivery_status" for column in columns):
-        cursor.execute("ALTER TABLE messages ADD COLUMN delivery_status TEXT DEFAULT 'success'")
-        print("Added delivery_status column to messages table.")
-
-    conn.commit()
-    conn.close()
-
-
-
 # Client/Server Related
 def send_message(ip, port, message, log_callback):
     try:
@@ -213,11 +160,11 @@ def send_message(ip, port, message, log_callback):
             client_socket.sendall(message.encode("utf-8"))
             timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             log_callback(f"[{timestamp}] {ip}:{port}: {message}")
-            save_message(timestamp, ip, port, message, delivery_status="success")
+            save_message(timestamp, ip, port, message, "out", "success")
     except Exception as e:
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_callback(f"[{timestamp}] Failed to send message to {ip}:{port}. Error: {e}")
-        save_message(timestamp, ip, port, message, delivery_status="failure")
+        save_message(timestamp, ip, port, message, "out", "failure")
         messagebox.showerror("Error", f"Failed to send message: {e}")
 
 def start_server_with_default(server_port_entry, message_queue, log_callback):
@@ -303,7 +250,7 @@ def start_server(listen_port, message_queue, log_callback):
                 log_callback(f"[{timestamp}] {addr[0]}:{addr[1]}: {data}")
                 # Save first, and never block on the queue: nothing consumes it yet,
                 # so a blocking put() hung every handler after the 10th message.
-                save_message(timestamp, addr[0], addr[1], data)
+                save_message(timestamp, addr[0], addr[1], data, "in")
                 try:
                     message_queue.put_nowait((timestamp, addr[0], addr[1], data))
                 except queue.Full:
@@ -351,51 +298,21 @@ def toggle_server_status(start_button, server_port_entry, message_queue, log_cal
 
 
 # Database Save Functions
-def save_message(timestamp, ip, port, message, delivery_status="success"):
-    conn = sqlite3.connect("chat_app.db")
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO messages (timestamp, ip, port, message, delivery_status) VALUES (?, ?, ?, ?, ?)",
-        (timestamp, ip, port, message, delivery_status)
-    )
-    conn.commit()
-    conn.close()
-
-def get_connections():
-    conn = sqlite3.connect("chat_app.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT ip, port, color FROM connections")
-    connections = cursor.fetchall()
-    conn.close()
-    return connections
+def save_message(timestamp, ip, port, message, direction, delivery_status="success"):
+    store.save_message(Message(timestamp, ip, port, message, direction, delivery_status))
 
 def save_connection(ip, port, color=None):
     """
     Save or update a connection's details in the database.
-    Ensures each combination of ip:port is unique, and updates the color if necessary.
+    An invalid color falls back to a palette name or the next unused palette color.
     """
     if not is_valid_hex(color):
-        # Accept a palette name; otherwise pick the next unused palette color
         color = CONNECTION_COLORS.get(color) or next_unused_color()
-    conn = sqlite3.connect("chat_app.db")
-    cursor = conn.cursor()
-    try:
-        cursor.execute("INSERT OR IGNORE INTO connections (ip, port, color) VALUES (?, ?, ?)", (ip, port, color))
-        cursor.execute("UPDATE connections SET color = ? WHERE ip = ? AND port = ?", (color, ip, port))
-        conn.commit()
-    except sqlite3.Error as e:
-        messagebox.showerror("Database Error", f"Failed to save connection: {e}")
-    finally:
-        conn.close()
+    store.save_connection(ip, port, color)
 
 def delete_connection(ip, port):
     """Remove a saved connection. Its message history is left in place."""
-    conn = sqlite3.connect("chat_app.db")
-    try:
-        conn.execute("DELETE FROM connections WHERE ip = ? AND port = ?", (ip, port))
-        conn.commit()
-    finally:
-        conn.close()
+    store.delete_connection(ip, port)
 
 
 # Log Helpers/Modifiers
@@ -536,11 +453,7 @@ def clear_logs(connections_listbox, log_text, current_log_label):
     response = messagebox.askyesno("Confirm Delete", f"Are you sure you want to delete all logs for {ip}?")
     if response:
         # Delete all logs for the selected IP, regardless of the port
-        conn = sqlite3.connect("chat_app.db")
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM messages WHERE ip = ?", (ip,))
-        conn.commit()
-        conn.close()
+        store.delete_messages_for_ip(ip)
 
         # Clear the log display area
         log_text["state"] = "normal"
@@ -582,64 +495,18 @@ def fetch_and_display_logs(
     Displays both outgoing and incoming messages for the selected connection.
     Messages are shown oldest to newest, with abbreviated IPs.
     """
-    # Tag configuration remains the same...
-
-    conn = sqlite3.connect("chat_app.db")
-    cursor = conn.cursor()
-
     if selected_ip_port == "All Messages":
-        # First, get total count
-        cursor.execute("SELECT COUNT(*) FROM messages")
-        total_messages = cursor.fetchone()[0]
-        
-        # Then get the messages with a larger limit
-        query = """
-            SELECT timestamp, ip, port, message, delivery_status
-            FROM messages
-            ORDER BY timestamp DESC
-            LIMIT ?
-        """
-        cursor.execute(query, (limit,))
-        logs = cursor.fetchall()
-        logs = sorted(logs, key=lambda x: x[0])  # Sort chronologically
+        logs = store.messages(limit=limit)
     else:
-        ip, port = selected_ip_port.split(":")
-        port = int(port)
-
-        # Get messages for specific connection with a larger limit
-        outgoing_query = """
-            SELECT timestamp, ip, port, message, delivery_status
-            FROM messages
-            WHERE ip = ? AND port = ?
-            ORDER BY timestamp DESC
-            LIMIT ?
-        """
-        cursor.execute(outgoing_query, (ip, port, limit))
-        outgoing_logs = cursor.fetchall()
-
-        incoming_query = """
-            SELECT timestamp, ip, port, message, delivery_status
-            FROM messages
-            WHERE ip = ? AND port != ?
-            ORDER BY timestamp DESC
-            LIMIT ?
-        """
-        cursor.execute(incoming_query, (ip, port, limit))
-        incoming_logs = cursor.fetchall()
-
-        # Combine and sort chronologically
-        logs = sorted(outgoing_logs + incoming_logs, key=lambda x: x[0])
-
-    conn.close()
+        logs = store.messages(selected_ip_port.split(":")[0], limit=limit)
 
     log_text["state"] = "normal"
     log_text.delete("1.0", "end")
 
-    server_ports = {int(key.split(":")[1]) for key in connection_colors}
     base_ip_colors = {key.split(":")[0]: color for key, color in connection_colors.items()}
 
-    for timestamp, msg_ip, msg_port, message, delivery_status in logs:
-        msg_port = int(msg_port)
+    for m in logs:
+        timestamp, msg_ip, msg_port, message = m.timestamp, m.ip, m.port, m.text
         connection_key = f"{msg_ip}:{msg_port}"
         color = connection_colors.get(connection_key) or base_ip_colors.get(msg_ip)
         resolved_color = color if is_valid_hex(color) else CONNECTION_COLORS.get(color, "#FFFFFF")
@@ -650,8 +517,8 @@ def fetch_and_display_logs(
         timestamp_line = f"{timestamp} {msg_ip}: "
         log_text.insert("end", timestamp_line, resolved_color)
 
-        status_display = f" (FAILED)" if delivery_status == "failure" else ""
-        is_outgoing = msg_port in server_ports
+        status_display = f" (FAILED)" if m.status == "failure" else ""
+        is_outgoing = m.direction == "out"
 
         if is_outgoing:
             log_text.insert("end", f"{message}{status_display}\n", "white bold")
@@ -847,7 +714,7 @@ def add_connection(ip_entry, port_entry, color_var, connections_listbox, ip_drop
         return
     try:
         save_connection(ip, port, color_var.get())
-    except sqlite3.IntegrityError as e:
+    except Exception as e:
         messagebox.showerror("Error", f"Failed to add connection: {e}")
         return
 
@@ -987,7 +854,7 @@ def refresh_connections(connections_listbox, custom_dropdown=None, selected_conn
     Refresh the connections listbox and update the custom dropdown with saved connections and colors.
     """
     previous = current_log_filter(connections_listbox)
-    connections = [(f"{ip}:{port}", color) for ip, port, color in get_connections()]
+    connections = [(c.key, c.color) for c in store.connections()]
     connections_listbox.delete(0, "end")
 
     # Populate the listbox with connections in their assigned colors
@@ -1040,16 +907,10 @@ def bind_log_click(log_text, selected_connection, message_entry):
             if ip_match:
                 clicked_ip = ip_match.group(1)
                 
-                # Query database for the IP
-                conn = sqlite3.connect("chat_app.db")
-                cursor = conn.cursor()
-                cursor.execute("SELECT ip, port FROM connections WHERE ip = ? LIMIT 1", (clicked_ip,))
-                result = cursor.fetchone()
-                conn.close()
-                
-                if result:
-                    ip, port = result
-                    selected_connection.set(f"{ip}:{port}")
+                key = store.key_for_ip(clicked_ip)
+
+                if key:
+                    selected_connection.set(key)
                 else:
                     print(f"No connection found for IP: {clicked_ip}")
 
@@ -1194,7 +1055,7 @@ def create_gui():
 
     # "Their Connection" group (bottom right)
     ttk.Label(conn_group, text="Send To:").grid(row=0, column=0, padx=(0, 5), pady=5, sticky="w")
-    connections = [(f"{ip}:{port}", color) for ip, port, color in get_connections()]
+    connections = [(c.key, c.color) for c in store.connections()]
     custom_dropdown, selected_connection = create_custom_dropdown(conn_group, connections)
     custom_dropdown.grid(row=0, column=1, columnspan=5, pady=5, sticky="ew")
 
@@ -1267,9 +1128,8 @@ def create_gui():
 
 # go boldly forth
 if __name__ == "__main__":
-    #update_db_schema()
     try:
-        init_db()
+        store.init_schema()
         ensure_connection_colors()
         if init_sound():
             # Optional: Start background music
