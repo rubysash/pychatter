@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import ttkbootstrap as tb
 
 from chatter.colors import is_valid_hex, mix, readable_on
+from chatter.config import DEFAULT_PORT
 from chatter.storage import ChatStore
 
 DEFAULT_THEME = "darkly"
@@ -21,6 +22,7 @@ DEFAULT_FONT_SIZE = 10
 THEME_KEY = "theme"
 LOG_FONT_KEY = "log_font_size"
 LIST_FONT_KEY = "list_font_size"
+SERVER_PORT_KEY = "server_port"
 
 _NOTICE = "#ADB5BD"
 
@@ -102,6 +104,22 @@ class Preferences:
     @list_font_size.setter
     def list_font_size(self, size: int) -> None:
         self._set_size(LIST_FONT_KEY, size)
+
+    @property
+    def server_port(self) -> int:
+        """The port the server last started on (0 = any free port)."""
+        raw = self._store.get_setting(SERVER_PORT_KEY)
+        try:
+            port = int(raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return DEFAULT_PORT
+        return port if 0 <= port <= 65535 else DEFAULT_PORT
+
+    @server_port.setter
+    def server_port(self, port: int) -> None:
+        if not 0 <= port <= 65535:
+            raise ValueError(f"port out of range {port!r}")
+        self._store.set_setting(SERVER_PORT_KEY, str(port))
 
     def _size(self, key: str) -> int:
         raw = self._store.get_setting(key)

@@ -1,12 +1,13 @@
 import pytest
 
 from chatter.colors import contrast_ratio, mix, readable_on
-from chatter.config import CONNECTION_COLORS, LOG_BG
+from chatter.config import CONNECTION_COLORS, DEFAULT_PORT, LOG_BG
 from chatter.theme import (
     DEFAULT_FONT_SIZE,
     DEFAULT_THEME,
     FONT_SIZES,
     LOG_FONT_KEY,
+    SERVER_PORT_KEY,
     THEME_KEY,
     THEMES,
     Palette,
@@ -56,6 +57,20 @@ def test_preferences_defaults_roundtrip_and_corrupt_values(store):
         prefs.theme = "nope"
     with pytest.raises(ValueError):
         prefs.log_font_size = 13
+
+
+def test_server_port_defaults_and_rejects_bad_values(store):
+    prefs = Preferences(store)
+    assert prefs.server_port == DEFAULT_PORT
+    for bad in ("abc", "70000", "-1"):
+        store.set_setting(SERVER_PORT_KEY, bad)
+        assert prefs.server_port == DEFAULT_PORT
+    store.set_setting(SERVER_PORT_KEY, "0")
+    assert prefs.server_port == 0
+    with pytest.raises(ValueError):
+        prefs.server_port = 70000
+    prefs.server_port = 7123
+    assert store.get_setting(SERVER_PORT_KEY) == "7123"
 
 
 def test_theme_list_has_dark_and_light():
