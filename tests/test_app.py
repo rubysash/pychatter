@@ -176,7 +176,7 @@ def test_color_change_updates_heading_list_recipient_and_chat(app):
     app.select_log_filter(key)
     app.set_connection_color(key, SKY)
     assert str(app.log_heading.cget("foreground")) == SKY
-    assert app.connection_list.listbox.itemcget(0, "fg") == SKY
+    assert app.connection_list.listbox.itemcget(1, "fg") == SKY
     assert str(app.message_input.recipient_label.cget("foreground")) == SKY
     index = app.log_view.text.search("colored line", "1.0")
     assert SKY in app.log_view.text.tag_names(index)
@@ -204,7 +204,7 @@ def test_click_selected_again_shows_all(app, tk_root):
     app.select_log_filter(key)
     show(tk_root)
     listbox = app.connection_list.listbox
-    x, y, _w, h = listbox.bbox(0)
+    x, y, _w, h = listbox.bbox(1)
     listbox.event_generate("<Button-1>", x=x + 2, y=y + h // 2)
     tk_root.update()
     assert app.connection_list.selected() is None
@@ -394,7 +394,7 @@ def test_nickname_shown_in_list_heading_log_and_recipient(app):
     key = "10.0.0.20:7000"
     app.add_connection("10.0.0.20", "7000", "77something", CORAL)
     app.store.save_message(Message("2026-01-01 00:00:00", "10.0.0.20", 51000, "hi there", "in"))
-    assert app.connection_list.listbox.get(0) == "77something"
+    assert app.connection_list.listbox.get(1) == "77something"
     assert app.target == key
     assert app.message_input.recipient_label.cget("text") == "To: 77something"
     app.select_log_filter(key)
@@ -411,7 +411,7 @@ def test_rename_updates_everywhere(app):
     app.connections.rename(key, lambda prompt, current: asked.append(current) or "  1977Mustang ")
     assert asked == [""]
     assert app.store.connection_names() == {key: "1977Mustang"}
-    assert app.connection_list.listbox.get(0) == "1977Mustang"
+    assert app.connection_list.listbox.get(1) == "1977Mustang"
     assert heading(app) == "Logs for: 1977Mustang"
     assert app.message_input.recipient_label.cget("text") == "To: 1977Mustang"
     app.connections.rename(key, lambda prompt, current: None)  # cancelled
