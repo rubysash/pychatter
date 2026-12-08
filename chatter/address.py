@@ -1,0 +1,58 @@
+"""Address rules and connection keys (IPv4, IPv6, DNS hostname). Pure: no DB or GUI access."""
+import ipaddress
+import re
+
+ADDRESS_ERROR = "Enter an IP address (IPv4 or IPv6) or a hostname."
+
+_LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+_BRACKET_KEY_RE = re.compile(r"\[([^\]]+)\]:(\d+)")
+
+
+def _parse_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if "%" in text:  # zone ids (fe80::1%eth0) are not supported
+        return None
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
+def is_ip(address: str) -> bool:
+    """True if `address` is a literal IPv4 or IPv6 address."""
+    return _parse_ip(address) is not None
+
+
+def normalize_address(text: str) -> str:
+    """Canonical form of an IPv4/IPv6 address or hostname; raises ValueError if invalid."""
+    text = text.strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1].strip()
+    ip = _parse_ip(text)
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ip)
+    host = text.lower().removesuffix(".")
+    if (host and len(host) <= 253
+            and all(_LABEL_RE.fullmatch(label) for label in host.split("."))):
+        return host
+    raise ValueError(ADDRESS_ERROR)
+
+
+def format_key(address: str, port: int) -> str:
+    """'host:port', with an IPv6 address in brackets."""
+    if ":" in address:
+        return f"[{address}]:{port}"
+    return f"{address}:{port}"
+
+
+def parse_key(key: str) -> tuple[str, int]:
+    """Inverse of format_key; raises ValueError on a malformed key."""
+    m = _BRACKET_KEY_RE.fullmatch(key)
+    if m:
+        address, port = m.group(1), m.group(2)
+    else:
+        address, sep, port = key.rpartition(":")
+        if not sep or ":" in address or not port.isdigit():
+            raise ValueError(f"Malformed connection key: {key!r}")
+    return normalize_address(address), int(port)
