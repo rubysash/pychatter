@@ -6,10 +6,12 @@ from chatter.theme import FONT_SIZES, THEME_GROUPS
 
 
 class SettingsMenu(tk.Menu):
-    """Lock Settings…, then Theme, Log Font Size and Connections Font Size
-    submenus of radio items. Picking an item calls its callback with the value."""
+    """Add Connection…, Server…, Lock Settings…, then Theme, Log Font Size and
+    Connections Font Size submenus of radio items. Picking an item calls its
+    callback (a radio item's with the value)."""
 
     def __init__(self, master: tk.Menu, *, theme: str, log_font_size: int, list_font_size: int,
+                 on_add_connection: Callable[[], object], on_server: Callable[[], object],
                  on_lock_settings: Callable[[], object], on_theme: Callable[[str], None],
                  on_log_font_size: Callable[[int], None],
                  on_list_font_size: Callable[[int], None]) -> None:
@@ -17,6 +19,9 @@ class SettingsMenu(tk.Menu):
         self.theme = tk.StringVar(self, value=theme)
         self.log_font_size = tk.IntVar(self, value=log_font_size)
         self.list_font_size = tk.IntVar(self, value=list_font_size)
+        self.add_command(label="Add Connection…", command=on_add_connection)
+        self.add_command(label="Server…", command=on_server)
+        self.add_separator()
         self.add_command(label="Lock Settings…", command=on_lock_settings)
         self.add_separator()
 

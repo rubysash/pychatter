@@ -7,7 +7,11 @@ def test_steps_explain_ip_port_and_whose_port():
     text = connect_steps(7000, ["192.168.1.20", "10.0.0.4"])
     assert "192.168.1.20:7000" in text
     assert "10.0.0.4:7000" in text
-    assert "click Server" in text
+    flat = " ".join(text.split())  # the copy wraps mid-phrase
+    assert "Settings > Server…" in flat
+    assert "Settings > Add Connection…" in flat
+    assert '"Server on :7000"' in text
+    assert "Your Server" not in text and "Their Connection" not in text
     assert "Send To" not in text
     assert "the port THEY set on their machine" in text
     assert "Add Connection" in text

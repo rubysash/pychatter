@@ -9,14 +9,14 @@ from tkinter import messagebox, simpledialog, ttk
 
 import ttkbootstrap as tb
 
+from chatter.add_connection_dialog import AddConnectionDialog
 from chatter.config import APP_TITLE, DEFAULT_PORT
 from chatter.connect_help import ConnectHelpDialog, local_ips
-from chatter.connection_form import ConnectionForm
 from chatter.connection_list import ConnectionList
 from chatter.connections import Connections
 from chatter.dialogs import Dialogs
 from chatter.encryption_badge import EncryptionBadge
-from chatter.firewall_help import FirewallHelpDialog, parse_port
+from chatter.firewall_help import FirewallHelpDialog
 from chatter.keyring import Decoded, KeyRing, UnreadablePasswordError
 from chatter.lock_screen import LockScreen
 from chatter.lock_settings import LockSettingsDialog
@@ -25,7 +25,8 @@ from chatter.menus import SettingsMenu, command_menu, install_menubar
 from chatter.messaging import MessageEvents
 from chatter.network import ChatServer
 from chatter.password_dialog import PasswordDialog
-from chatter.server_panel import ServerPanel
+from chatter.server_control import ServerControl
+from chatter.server_dialog import ServerDialog, ServerStatusLabel
 from chatter.sound import Sounds
 from chatter.storage import ChatStore, Connection, Message
 from chatter.theme import Preferences, apply_theme, current_palette
@@ -61,6 +62,9 @@ class ChatApp:
         self.flasher = TitleFlasher(root, APP_TITLE)
         self.dialogs = Dialogs()
         self.prefs = Preferences(store)
+        # Started at the first unlock (see _on_unlock); notices go to the log.
+        self.server_control = ServerControl(self.server, self.prefs,
+                                            lambda text: self.log_view.append_notice(text))
         self.target: str | None = None  # "ip:port" that Send goes to
         self._loaded = False  # connections and messages are read after the first unlock
         self._flash_on = False
@@ -71,7 +75,7 @@ class ChatApp:
             keyring=self.keyring, on_reload=self._on_connections_reloaded)
         apply_theme(self.prefs.theme)  # before any widget exists
         self._build()
-        self.connections.attach(self.connection_list, self.connection_form)
+        self.connections.attach(self.connection_list)
         self.set_log_font_size(self.prefs.log_font_size)
         self.set_list_font_size(self.prefs.list_font_size)
         if store.vault is not None:  # already open (tests); main() opens it at the first unlock
@@ -85,12 +89,12 @@ class ChatApp:
         root = self.root
         root.title(APP_TITLE)
         root.geometry("1000x800")
-        root.minsize(820, 560)
+        root.minsize(820, 480)
 
         # Two columns sharing rows, so both sides line up:
-        #   row 0: "Connections" heading | "Logs for: ..." + log controls
+        #   row 0: "Connections" heading | "Logs for: ..." + log controls, badge, server status
         #   row 1: connection list       | log + message input
-        #   row 2: "Your Server" group   | "Their Connection" group (one row each)
+        # Adding a connection and the server live in the Settings menu.
         frame = self.main_frame = ttk.Frame(root)
         frame.grid(row=0, column=0, sticky="nsew")
         root.grid_rowconfigure(0, weight=1)
@@ -99,8 +103,6 @@ class ChatApp:
         frame.grid_columnconfigure(1, weight=1)
         self._build_connections_panel(frame)
         self._build_log_panel(frame)
-        self._build_server_group(frame)
-        self._build_connection_group(frame)
         # Unlocked until main() calls lock.start(); locking closes any open dialog.
         self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all,
                                on_unlock=self._on_unlock, on_reset=self._on_reset)
@@ -133,6 +135,8 @@ class ChatApp:
         ttk.Button(header, text="Lock", command=lambda: self.lock.lock()).pack(side="left", padx=5)
         self.badge = EncryptionBadge(header)
         self.badge.pack(side="left", padx=(10, 0))
+        self.server_status = ServerStatusLabel(header, self.server_control, self.open_server_dialog)
+        self.server_status.pack(side="left", padx=(10, 0))
 
         body = ttk.Frame(frame)
         body.grid(row=1, column=1, padx=(5, 10), sticky="nsew")
@@ -143,26 +147,18 @@ class ChatApp:
         self.message_input = MessageInput(body, self.send)
         self.message_input.grid(row=1, column=0, columnspan=2, pady=(8, 0), sticky="ew")
 
-    def _build_server_group(self, frame: ttk.Frame) -> None:
-        self.server_panel = ServerPanel(frame, self.server, self.log_view.append_notice)
-        self.server_panel.grid(row=2, column=0, padx=(10, 5), pady=10, sticky="nsew")
-
-    def _build_connection_group(self, frame: ttk.Frame) -> None:
-        self.connection_form = ConnectionForm(frame, self.connections.next_free_color(),
-                                              self.add_connection)
-        self.connection_form.grid(row=2, column=1, padx=(5, 10), pady=10, sticky="nsew")
-
     def _make_settings_menu(self, menubar: tk.Menu) -> SettingsMenu:
         self.settings_menu = SettingsMenu(
             menubar, theme=self.prefs.theme, log_font_size=self.prefs.log_font_size,
-            list_font_size=self.prefs.list_font_size, on_lock_settings=self.open_lock_settings,
+            list_font_size=self.prefs.list_font_size, on_add_connection=self.open_add_connection,
+            on_server=self.open_server_dialog, on_lock_settings=self.open_lock_settings,
             on_theme=self.set_theme, on_log_font_size=self.set_log_font_size,
             on_list_font_size=self.set_list_font_size)
         return self.settings_menu
 
     def _bind_keys(self) -> None:
-        # Enter sends from anywhere in the window (the New IP / Port fields
-        # add the connection instead; the message box handles its own Enter).
+        # Enter sends from anywhere in the window (dialogs are other windows;
+        # the message box handles its own Enter).
         self.root.bind("<Return>", self._on_enter)
         self.root.bind("<KP_Enter>", self._on_enter)
         self.root.bind("<FocusIn>", self.flasher.stop)
@@ -178,10 +174,12 @@ class ChatApp:
         self.prefs.theme = name
         apply_theme(name)
         palette = current_palette()
-        self.server_panel.restyle()
-        for widget in (self.log_view, self.connection_list, self.message_input, self.connection_form,
-                       self.badge):
+        for widget in (self.log_view, self.connection_list, self.message_input, self.badge,
+                       self.server_status):
             widget.set_palette(palette)
+        add = self.dialogs.get("add_connection")
+        if add is not None and add.winfo_exists():
+            add.color_picker.set_palette(palette)
         self._update_heading()
         self._update_recipient()
         self.refresh()
@@ -195,6 +193,16 @@ class ChatApp:
         self.connection_list.set_font_size(size)
 
     # Dialogs
+    def open_server_dialog(self) -> ServerDialog:
+        return self.dialogs.open("server", lambda: ServerDialog(self.root, self.server_control))
+
+    def open_add_connection(self) -> AddConnectionDialog | None:
+        """Nothing while locked: the connections are the owner's."""
+        if self.lock.is_locked:
+            return None
+        return self.dialogs.open("add_connection", lambda: AddConnectionDialog(
+            self.root, self.connections.next_free_color(), self.add_connection))
+
     def open_lock_settings(self) -> LockSettingsDialog:
         return self.dialogs.open("lock", lambda: LockSettingsDialog(self.root, self.lock))
 
@@ -226,8 +234,7 @@ class ChatApp:
             self.retry_undecrypted(key.split(":")[0])
 
     def _listen_port(self) -> int:
-        panel = self.server_panel
-        return panel.port or parse_port(panel.port_entry.get().strip()) or DEFAULT_PORT
+        return self.server_control.port or self.prefs.server_port or DEFAULT_PORT
 
     # Sending and receiving
     def send(self, text: str) -> bool:
@@ -399,18 +406,15 @@ class ChatApp:
             self.refresh()
         self._poll_job = self.root.after(POLL_MS, self._poll)
 
-    def toggle_server(self) -> None:
-        self.server_panel.toggle()
-
     # Unlocking, reset and the encryption state
     def _on_unlock(self) -> None:
-        """Read connections and messages, the first time the vault is open only
-        (later unlocks find them loaded; the server kept saving while locked)."""
+        """Read connections and messages and start the server, the first time the
+        vault is open only (later unlocks find them loaded; the server kept saving
+        while locked). A server that can't start says so in the log, no pop-up."""
         if self._loaded:
             return
         self._loaded = True
         self.connections.repair_colors()
-        self.connection_form.color.set(self.connections.next_free_color())
         self.connections.reload()
         cutoff = datetime.datetime.now() - datetime.timedelta(days=SEEN_DAYS)
         try:
@@ -418,12 +422,16 @@ class ChatApp:
         except sqlite3.Error as e:
             print(f"Could not prune message ids: {e}", file=sys.stderr)
         self.select_log_filter(None)
+        if not self.server_control.is_running:  # after the redraw, which would wipe its notice
+            error = self.server_control.start()
+            if error:
+                self.log_view.append_notice(error)
 
     def _on_reset(self) -> None:
         """Forgotten lock password: the data is wiped, so drop everything decrypted
-        that is still on screen or in memory; the next unlock loads afresh."""
-        if self.server.is_running:
-            self.server_panel.toggle()
+        that is still on screen or in memory; the next unlock loads afresh and
+        starts the server again."""
+        self.server_control.stop()
         # Queued events have no vault to be saved in; sends from before the reset are
         # dropped, and the outcome of one still in flight is discarded when it arrives.
         self.events.forget_sends()
@@ -434,11 +442,10 @@ class ChatApp:
         self._on_connections_reloaded([])
         self.set_target(None)
         self._update_heading()
-        # Typed text belongs to the owner too: the draft, Up history and undo stack,
-        # the search box and the Add Connection fields.
+        # Typed text belongs to the owner too: the draft, Up history and undo stack
+        # and the search box (locking closed the Add Connection dialog).
         self.message_input.forget()
         self.connection_list.clear_search()
-        self.connection_form.clear(self.connection_form.color.get())
 
     def _on_connections_reloaded(self, conns: list[Connection]) -> None:
         self.badge.set_state(all(c.encrypted for c in conns))
@@ -453,8 +460,8 @@ class ChatApp:
         self._flash_job = self.root.after(FLASH_MS, self._toggle_flash)
 
     # Connections (the flows live in chatter.connections)
-    def add_connection(self, ip: str, port_text: str, nickname: str = "", color: str = "") -> None:
-        self.connections.add(ip, port_text, nickname, color)
+    def add_connection(self, ip: str, port_text: str, nickname: str = "", color: str = "") -> bool:
+        return self.connections.add(ip, port_text, nickname, color)
 
     def delete_connection(self, key: str) -> None:
         self.connections.delete(key)

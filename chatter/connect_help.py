@@ -22,8 +22,9 @@ def connect_steps(port: int, ips: list[str]) -> str:
     yours = "\n".join(f"        {ip}:{port}" for ip in ips) or (
         f"        <your IP>:{port}   (find your IP with the ipconfig command)")
     return (
-        "1. Start your server\n"
-        "   Under \"Your Server\", set the Port (default 6443) and click Server.\n\n"
+        "1. Your server is running\n"
+        f"   It starts when you unlock. \"Server on :{port}\" at the top shows it; Settings >\n"
+        "   Server… changes the port or stops it.\n\n"
         "2. Tell the other person how to reach you\n"
         "   Send them your IP address and your listen port:\n"
         f"{yours}\n"
@@ -31,8 +32,8 @@ def connect_steps(port: int, ips: list[str]) -> str:
         f"   forward port {port} on your router to this computer.\n\n"
         "3. Add their connection\n"
         "   A connection is their IP plus the port THEY set on their machine (their\n"
-        "   server Port, not yours). Ask them for it. Under \"Their Connection\", enter\n"
-        "   their IP and Port, a Nickname if you like, pick a color, and click Add Connection.\n\n"
+        "   server Port, not yours). Ask them for it. Choose Settings > Add Connection…, enter\n"
+        "   their IP and Port, a Nickname if you like, pick a color, and click Add.\n\n"
         "4. Agree on a password\n"
         "   Pick a password together (in person or by phone, not over this chat), then\n"
         "   right-click them and choose Set Password…. Until you both have it, their row\n"

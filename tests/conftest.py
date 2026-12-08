@@ -23,6 +23,7 @@ def store(tmp_path):
     s.init_schema()
     s.vault, setting = Vault.create(TEST_PW)
     s.set_setting(DB_KEY_SETTING, setting)
+    s.set_setting("server_port", "0")  # apps auto-start on a free port, never a real app's
     return s
 
 

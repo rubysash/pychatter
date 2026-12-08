@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import TEST_PW as PW
-from test_app import StubSounds, _close, log_text, pump, settle, show, start_server_on_free_port
+from test_app import StubSounds, _close, log_text, pump, settle, show
 
 from chatter import messaging
 from chatter.app import ChatApp
@@ -130,9 +130,11 @@ def test_lock_button_locks(unlocked):
 
 def test_header_order_after_freeze(unlocked):
     children = unlocked.log_heading.master.winfo_children()
-    texts = [str(w.cget("text")) for w in children if w.winfo_class() != "TFrame"]
+    texts = [str(w.cget("text")) for w in children if w.winfo_class() == "TButton"
+             or w.winfo_class() == "TCheckbutton"]
     assert texts[-2:] == ["Freeze", "Lock"]
-    assert children[-1] is unlocked.badge  # the encryption badge comes right after Lock
+    # the encryption badge comes right after Lock, then the server status
+    assert children[-2:] == [unlocked.badge, unlocked.server_status]
 
 
 def test_enter_while_locked_does_not_send(make_app, tk_root, monkeypatch):
@@ -175,9 +177,8 @@ def test_idle_lock_closes_settings_dialog(unlocked, tk_root):
 
 def test_message_received_while_locked_visible_after_unlock(unlocked, tk_root):
     app = unlocked
-    start_server_on_free_port(app)
-    app.lock.lock()
-    send_message("127.0.0.1", app.server_panel.port, b"while you were away")
+    app.lock.lock()  # the server started at unlock and keeps running
+    send_message("127.0.0.1", app.server_control.port, b"while you were away")
     assert pump(tk_root, lambda: app.store.messages())
     assert [m.text for m in app.store.messages()] == ["while you were away"]
     assert "received" in app.sounds.played
@@ -266,8 +267,8 @@ def test_constructing_app_keeps_a_withdrawn_window_withdrawn(tk_root, store, dia
 
 
 def test_firewall_help_uses_listen_port_and_closes_on_lock(unlocked, tk_root):
-    unlocked.server_panel.port_entry.delete(0, "end")
-    unlocked.server_panel.port_entry.insert(0, "7123")
+    unlocked.server_control.stop()
+    unlocked.prefs.server_port = 7123  # stopped: the saved port is the listen port
     dialog = unlocked.open_firewall_help()
     dialog.withdraw()
     assert dialog.port_entry.get() == "7123"
@@ -314,7 +315,6 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     monkeypatch.setattr(messaging, "send_message", held_send)
     app = make_app()
     assert app.lock.try_unlock(PW)
-    start_server_on_free_port(app)
     app.select_log_filter("10.0.4.1:7000")
     assert "Alice: top secret" in log_text(app)
     assert "Alice" in app.connection_list.row_names()
@@ -327,10 +327,6 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     box.submit()  # still queued at the reset: never sent afterwards
     box._text.insert("1.0", "unsent draft")
     app.connection_list.search.set("Ali")  # the filter job is still pending
-    form = app.connection_form
-    for entry, value in ((form.ip_entry, "10.9.9.9"), (form.port_entry, "7001"),
-                         (form.nickname_entry, "Carol")):
-        entry.insert(0, value)
     app.lock.lock()
     app.lock._ask_reset = lambda: True
     assert app.lock.reset()
@@ -341,7 +337,6 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     assert box.text == ""
     assert app.connection_list.search.get() == ""
     assert app.connection_list._search_job is None
-    assert (form.ip_entry.get(), form.port_entry.get(), form.nickname_entry.get()) == ("", "", "")
     gate.set()
     app.events.join_senders(5)  # the in-flight send finishes after the reset
     assert len(wire_sent) == 1  # the queued one was dropped, not sent as plain text
@@ -388,11 +383,74 @@ def test_password_dialog_follows_the_connection(unlocked):
 
 
 def test_connect_help_shows_listen_port_and_closes_on_lock(unlocked):
-    unlocked.server_panel.port_entry.delete(0, "end")
-    unlocked.server_panel.port_entry.insert(0, "7123")
+    port = unlocked.server_control.port  # running: the bound port
     dialog = unlocked.open_connect_help()
     dialog.withdraw()
-    assert ":7123" in dialog.text.get("1.0", "end")
+    assert f"Server on :{port}" in dialog.text.get("1.0", "end")
     assert unlocked.open_connect_help() is dialog
     unlocked.lock.lock()
     assert not dialog.winfo_exists()
+
+
+def test_lock_closes_dialogs_server_keeps_running(unlocked):
+    server = unlocked.open_server_dialog()
+    server.withdraw()
+    add = unlocked.open_add_connection()
+    add.withdraw()
+    port = unlocked.server_control.port
+    unlocked.lock.lock()
+    assert not server.winfo_exists() and not add.winfo_exists()
+    assert unlocked.server_control.is_running and unlocked.server_control.port == port
+    assert unlocked.server_status.cget("text") == f"Server on :{port}"
+    assert unlocked.lock.try_unlock(PW)
+    assert unlocked.server_control.port == port  # a later unlock leaves it alone
+
+
+def test_lock_during_add_connection_message_raises_nothing(unlocked, tk_root, monkeypatch):
+    raised = []
+    monkeypatch.setattr(tk_root, "report_callback_exception", lambda *exc: raised.append(exc))
+    dialog = unlocked.open_add_connection()
+    dialog.withdraw()
+    # The idle lock fires while "Success" is open: the lock destroys the dialog,
+    # which then closes itself again.
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: unlocked.lock.lock())
+    dialog.ip_entry.insert(0, "10.0.2.9")
+    dialog.port_entry.insert(0, "7000")
+    dialog.add_button.invoke()
+    assert not dialog.winfo_exists()
+    # Same while an error is open.
+    assert unlocked.lock.try_unlock(PW)
+    dialog = unlocked.open_add_connection()
+    dialog.withdraw()
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: unlocked.lock.lock())
+    dialog.ip_entry.insert(0, "10.0.2.9")
+    dialog.port_entry.insert(0, "x")
+    dialog.add_button.invoke()
+    assert not dialog.winfo_exists()
+    assert raised == []
+    assert [c.key for c in unlocked.store.connections()] == ["10.0.2.9:7000"]
+
+
+def test_add_connection_menu_ignored_while_locked(make_app):
+    app = make_app()  # locked, the vault not open yet
+    app.settings_menu.invoke("Add Connection…")
+    assert app.dialogs.get("add_connection") is None
+
+
+def test_reset_stops_server_and_next_unlock_starts_it(make_app, tk_root):
+    app = make_app()
+    assert not app.server_control.is_running  # nothing starts before the first unlock
+    assert app.server_status.cget("text") == "Server off"
+    assert app.lock.try_unlock(PW)
+    assert app.server_control.is_running
+    app.lock.lock()
+    app.lock._ask_reset = lambda: True
+    assert app.lock.reset()
+    assert not app.server_control.is_running
+    assert app.server_status.cget("text") == "Server off"
+    new_pw = "Brand-New-Pass-9"
+    assert app.lock.create_password(new_pw, new_pw) is None
+    port = app.server_control.port
+    assert app.server_control.is_running and port
+    assert app.server_status.cget("text") == f"Server on :{port}"
+    assert f"Server listening on port {port}..." in log_text(app)

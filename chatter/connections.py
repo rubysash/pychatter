@@ -5,7 +5,6 @@ from tkinter import messagebox
 
 from chatter.colors import is_readable, is_valid_hex, next_unused_color
 from chatter.config import CONNECTION_COLORS
-from chatter.connection_form import ConnectionForm
 from chatter.connection_list import ConnectionList
 from chatter.keyring import KeyRing
 from chatter.storage import ChatStore, Connection
@@ -14,7 +13,7 @@ from chatter.storage import ChatStore, Connection
 class Connections:
     """Saves connections and keeps the connection list in sync.
 
-    Call `attach()` once the widgets exist. `on_added(key)`, `on_deleted(key)`
+    Call `attach()` once the connection list exists. `on_added(key)`, `on_deleted(key)`
     and `on_changed()` (a color or nickname changed) let the window update its
     log, heading and recipient. While `is_locked()` no confirmed delete or
     rename runs and no dialog naming a connection is shown. Every `reload()`
@@ -33,31 +32,30 @@ class Connections:
         self._keyring = keyring
         self._on_reload = on_reload or (lambda conns: None)
         self._list: ConnectionList | None = None
-        self._form: ConnectionForm | None = None
 
-    def attach(self, connection_list: ConnectionList, form: ConnectionForm) -> None:
-        self._list, self._form = connection_list, form
+    def attach(self, connection_list: ConnectionList) -> None:
+        self._list = connection_list
 
-    def add(self, ip: str, port_text: str, nickname: str, color: str) -> None:
+    def add(self, ip: str, port_text: str, nickname: str, color: str) -> bool:
         """Add a connection (or update the color, and the nickname if one is given,
-        of an existing one)."""
+        of an existing one). True when it was saved; errors are shown here."""
         ip, port_text, nickname = ip.strip(), port_text.strip(), nickname.strip()
         if not (ip and port_text):
             messagebox.showerror("Error", "Enter both an IP and a port.")
-            return
+            return False
         try:
             port = int(port_text)
         except ValueError:
             messagebox.showerror("Error", "Port must be a number")
-            return
+            return False
         if not self.save(ip, port, color, nickname or None):
-            return
+            return False
         self.reload()
         key = f"{ip}:{port}"
         self._on_added(key)  # ready to send to the new connection
-        self._form.clear(self.next_free_color())
         if not self._is_locked():
             messagebox.showinfo("Success", f"Connection {self.name_for(key)} added successfully.")
+        return True
 
     def delete(self, key: str) -> None:
         """Delete a connection, after confirming. Its messages are kept."""

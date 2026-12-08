@@ -60,6 +60,7 @@ def test_preferences_defaults_roundtrip_and_corrupt_values(store):
 
 
 def test_server_port_defaults_and_rejects_bad_values(store):
+    store.delete_setting(SERVER_PORT_KEY)  # the fixture saves 0 for the app tests
     prefs = Preferences(store)
     assert prefs.server_port == DEFAULT_PORT
     for bad in ("abc", "70000", "-1"):
