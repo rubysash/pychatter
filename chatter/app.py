@@ -1,5 +1,6 @@
 """The chat window: builds the UI and ties it to storage, network and sound."""
 import datetime
+import gc
 import sqlite3
 import sys
 import time
@@ -564,6 +565,9 @@ class ChatApp:
         except tk.TclError:
             pass  # the window is already destroyed
         self._drain_job = self._poll_job = self._flash_job = self._freeze_trace = None
+        # Finalize Tk objects left in reference cycles here, on the Tk thread: a later
+        # automatic collection could run their Tcl calls on a network thread.
+        gc.collect()
 
 
 def _seen_at(received: str, sender_ts: int | None) -> str:

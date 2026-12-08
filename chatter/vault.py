@@ -13,12 +13,12 @@ _PREFIX = "scrypt"
 _FIELD_PREFIX = "e1:"
 _WRAP_AAD = b"pychatter:db_key:v1"
 _KEY_LEN = 32
-_MAX_N = 2**20
+_MAX_N = 2**16  # the 64 MiB scrypt limit (crypto._MAXMEM) refuses anything larger; unlock catches 2**16
 _MAX_RP = 16
 
 
 def _parse_int(text: str) -> int | None:
-    # Length cap keeps int() off huge input; 2**20 has 7 digits.
+    # Length cap keeps int() off huge input (2**16 has 5 digits).
     if not (0 < len(text) <= 7 and text.isascii() and text.isdigit()):
         return None
     return int(text)
@@ -65,7 +65,7 @@ class Vault:
             return None
         try:
             key = crypto.open_(crypto.derive_key(password, salt, n), wrapped, _WRAP_AAD)
-        except DecryptionError:
+        except (DecryptionError, ValueError, MemoryError):  # ValueError: scrypt's memory limit
             return None
         return cls(key) if len(key) == _KEY_LEN else None
 

@@ -365,6 +365,14 @@ def test_close_removes_freeze_trace(app):
     app.close()  # still safe twice
 
 
+def test_close_collects_garbage_on_the_tk_thread(app, monkeypatch):
+    """Tk objects in reference cycles are finalized here, not later on a network thread."""
+    threads = []
+    monkeypatch.setattr(app_module.gc, "collect", lambda *a: threads.append(threading.current_thread()))
+    app.close()
+    assert threads == [threading.main_thread()]
+
+
 def test_bad_save_does_not_drop_rest_of_batch(app, tk_root, monkeypatch):
     real_save = app.store.save_message
 

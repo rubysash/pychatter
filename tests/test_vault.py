@@ -70,3 +70,23 @@ def test_derive_key_n_override():
     salt = b"s" * 16
     assert crypto.derive_key("pw", salt, n=2**10) != crypto.derive_key("pw", salt, n=2**11)
     assert crypto.derive_key("pw", salt, n=2**10) == crypto.derive_key("pw", salt, n=2**10)
+
+
+@pytest.mark.parametrize("n", [2**16, 2**17, 2**20])
+def test_unlock_with_a_cost_beyond_the_memory_limit_returns_none(n):
+    """A tampered or foreign setting must not crash unlock: scrypt refuses these
+    under the 64 MiB limit (2**16 is accepted by the check but still too big)."""
+    _, setting = Vault.create("Correct-Horse-9")
+    parts = setting.split("$")
+    parts[1] = str(n)
+    assert Vault.unlock("Correct-Horse-9", "$".join(parts)) is None
+
+
+def test_unlock_survives_memory_error(monkeypatch):
+    _, setting = Vault.create("Correct-Horse-9")
+
+    def no_memory(*args, **kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(crypto, "derive_key", no_memory)
+    assert Vault.unlock("Correct-Horse-9", setting) is None

@@ -8,10 +8,10 @@ from chatter.crypto import validate_password
 from chatter.lock_screen import ERROR_FG, RULES_HINT
 
 
-def _ask_remove(name: str) -> bool:
+def _ask_remove(name: str, parent: tk.Misc) -> bool:
     return messagebox.askyesno(
         "Remove Password",
-        f"Messages with {name} will no longer be encrypted. Remove the password?")
+        f"Messages with {name} will no longer be encrypted. Remove the password?", parent=parent)
 
 
 class PasswordDialog(tk.Toplevel):
@@ -26,7 +26,8 @@ class PasswordDialog(tk.Toplevel):
         super().__init__(master)
         self._name = name
         self._on_save = on_save
-        self._confirm_remove = confirm_remove or _ask_remove
+        # The default confirmation is parented here, so it can't open behind this dialog.
+        self._confirm_remove = confirm_remove or (lambda n: _ask_remove(n, self))
         self.title(f"Set Password: {name}")
         self.resizable(False, False)
         self.transient(master)
@@ -58,6 +59,8 @@ class PasswordDialog(tk.Toplevel):
         password, confirm = self.password_entry.get(), self.confirm_entry.get()
         if not password and not confirm:
             if not self._confirm_remove(self._name):
+                if self.winfo_exists():  # a lock may have closed it meanwhile
+                    self.error_label.configure(text="")  # an earlier error no longer applies
                 return False
             self._finish("")
             return True

@@ -1,3 +1,5 @@
+from tkinter import messagebox
+
 import pytest
 
 from chatter import crypto
@@ -76,3 +78,32 @@ def test_masked_fields_and_escape(made):
     assert d.password_entry.cget("show") == "•" and d.confirm_entry.cget("show") == "•"
     d._on_escape()
     assert not d.winfo_exists()
+
+
+def test_declining_removal_clears_an_earlier_error(made):
+    d, saved, _, holder = made
+    fill(d, "short")
+    assert d.save() is False
+    assert d.error_label.cget("text") == crypto.PW_TOO_SHORT
+    fill(d, "")
+    holder["answer"] = False
+    assert d.save() is False
+    assert d.error_label.cget("text") == ""
+    assert saved == []
+
+
+def test_default_remove_confirmation_is_parented_to_the_dialog(tk_root, monkeypatch):
+    parents = []
+
+    def ask(*args, **kwargs):
+        parents.append(kwargs.get("parent"))
+        return False
+
+    monkeypatch.setattr(messagebox, "askyesno", ask)
+    d = PasswordDialog(tk_root, "Bob", lambda _: None)
+    d.withdraw()
+    try:
+        assert d.save() is False
+        assert parents == [d]
+    finally:
+        d.destroy()
