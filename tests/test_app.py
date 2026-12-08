@@ -584,7 +584,7 @@ def test_retry_keeps_one_copy_of_a_replayed_undecrypted_frame(app, tk_root):
     frame = seal("said once", OTHER_PW)
     app.events.received("10.0.3.9", 51000, frame)
     app.events.received("10.0.3.9", 51001, frame)
-    assert pump(tk_root, lambda: len(app.store.undecrypted_messages("10.0.3.9")) == 2)
+    assert pump(tk_root, lambda: len(app.store.undecrypted_messages(["10.0.3.9"])) == 2)
     set_password_via_dialog(app, key, OTHER_PW)
     rows = [(m.text, m.status) for m in app.store.messages()]
     assert rows == [("said once", "success")]
@@ -601,9 +601,9 @@ def test_retry_deletes_replay_of_an_already_seen_message(app, tk_root):
     set_password_via_dialog(app, key, OTHER_PW)
     set_password_via_dialog(app, key, "Third-Password-1")  # SHARED_PW is forgotten now
     app.events.received("10.0.3.10", 51001, frame)  # the replay can't be opened
-    assert pump(tk_root, lambda: app.store.undecrypted_messages("10.0.3.10"))
+    assert pump(tk_root, lambda: app.store.undecrypted_messages(["10.0.3.10"]))
     set_password_via_dialog(app, key, SHARED_PW)
-    assert app.store.undecrypted_messages("10.0.3.10") == []
+    assert app.store.undecrypted_messages(["10.0.3.10"]) == []
     assert [(m.text, m.status) for m in app.store.messages()] == [("first time", "success")]
     assert notices(app) == ["Ignored a repeated message from Fay"]
 
@@ -756,7 +756,7 @@ def test_seen_id_from_retry_uses_the_future_sender_ts(app, tk_root):
     set_password_via_dialog(app, "10.0.3.22:7000", OTHER_PW)  # the wrong one at first
     ahead = int(time.time()) + 90 * 86400
     app.events.received("10.0.3.22", 51000, seal("opened later", SHARED_PW, ts=ahead, msg_id="d" * 32))
-    assert pump(tk_root, lambda: app.store.undecrypted_messages("10.0.3.22"))
+    assert pump(tk_root, lambda: app.store.undecrypted_messages(["10.0.3.22"]))
     set_password_via_dialog(app, "10.0.3.22:7000", SHARED_PW)
     assert "Ivy: opened later" in log_text(app)
     assert seen_at(app, "d" * 32) >= local(ahead)

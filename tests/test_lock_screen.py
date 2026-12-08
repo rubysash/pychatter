@@ -463,7 +463,7 @@ def test_change_password_rewraps_history_still_readable(tk_root, parts):
     setting = store.get_setting(DB_KEY_SETTING)
     assert Vault.unlock(PW, setting) is None
     assert Vault.unlock(NEW, setting) is not None
-    assert [m.text for m in store.messages("1.2.3.4")] == ["secret text"]
+    assert [m.text for m in store.messages(peer="1.2.3.4")] == ["secret text"]
 
 
 def test_forgot_password_reset(tk_root, parts):
@@ -474,7 +474,7 @@ def test_forgot_password_reset(tk_root, parts):
     lock._ask_reset = lambda: False
     assert lock.reset() is False
     assert store.vault is not None and store.get_setting(DB_KEY_SETTING)
-    assert len(store.messages("1.2.3.4")) == 1
+    assert len(store.messages(peer="1.2.3.4")) == 1
     lock._ask_reset = lambda: True
     assert lock.reset() is True
     tk_root.update()
@@ -486,7 +486,7 @@ def test_forgot_password_reset(tk_root, parts):
     assert lock._entry.get() == ""
     assert not content.winfo_ismapped()
     assert lock.create_password(NEW, NEW) is None
-    assert store.messages("1.2.3.4") == []
+    assert store.messages(peer="1.2.3.4") == []
 
 
 def test_forgot_button_calls_reset(tk_root, parts):

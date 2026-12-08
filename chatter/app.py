@@ -371,7 +371,7 @@ class ChatApp:
     def _sender_name(self, ip: str, conn_key: str | None) -> str:
         """For notices: the connection's nickname, else "ip:port"; the bare IP
         when no connection has that IP."""
-        key = conn_key or self.store.key_for_ip(ip)
+        key = conn_key or self.store.key_for_peer(ip)
         return self.connections.name_for(key) if key else ip
 
     def _drain_events(self) -> None:
@@ -468,7 +468,7 @@ class ChatApp:
         the ones that open become normal messages. One whose id was already seen
         (a replay, here or earlier) is deleted instead, with a notice."""
         changed, notices = False, []
-        for message in self.store.undecrypted_messages(ip):
+        for message in self.store.undecrypted_messages([ip]):
             if message.payload is None:  # the saved frame itself can't be read
                 continue
             decoded = self.keyring.decode(ip, message.payload, _epoch(message.timestamp))
@@ -482,7 +482,7 @@ class ChatApp:
                     if notice not in notices:  # once per name per retry
                         notices.append(notice)
                 else:
-                    self.store.resolve_message(message.id, decoded.text, port)
+                    self.store.resolve_message(message.id, decoded.text, port, message.ip)
                     if decoded.msg_id:  # seen now, so a copy later in this pass is a repeat
                         now = datetime.datetime.now().strftime(TIME_FORMAT)
                         self._remember_id(decoded.msg_id, _seen_at(now, decoded.ts))
@@ -607,7 +607,7 @@ class ChatApp:
             return
         key = self.connection_list.selected()
         ip = key.split(":")[0] if key else None
-        self.log_view.show(self.store.messages(ip, limit=self.log_view.limit),
+        self.log_view.show(self.store.messages(peer=ip, limit=self.log_view.limit),
                            self.store.connection_colors(), self.store.connection_names())
 
     def delete_logs(self) -> None:
@@ -622,7 +622,7 @@ class ChatApp:
         if (not messagebox.askyesno("Confirm Delete", question)
                 or self.lock.is_locked):  # the idle lock fired while the dialog was open
             return
-        self.store.delete_messages_for_ip(ip)  # every port for this IP
+        self.store.delete_messages_for_peer(ip)  # every port for this IP
         self.log_view.clear()
         self.log_heading.config(text="Logs for: None")
         messagebox.showinfo("Logs Deleted", f"All logs for {label} have been deleted.")
@@ -639,7 +639,7 @@ class ChatApp:
 
     def _on_log_ip_click(self, ip: str) -> None:
         """Clicking a log line makes that IP's connection the recipient and focuses the message box."""
-        key = self.store.key_for_ip(ip) if ip else None
+        key = self.store.key_for_peer(ip) if ip else None
         if key:
             self.set_target(key)
         self.message_input.focus()

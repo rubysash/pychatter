@@ -43,7 +43,7 @@ def test_delete_connection_keeps_messages(store):
     store.save_message(msg("1.2.3.4", 6443, "hi", "2026-01-01 00:00:01", "out"))
     store.delete_connection("1.2.3.4", 6443)
     assert store.connections() == []
-    assert len(store.messages("1.2.3.4")) == 1
+    assert len(store.messages(peer="1.2.3.4")) == 1
 
 
 def test_messages_filter_and_order(store):
@@ -51,23 +51,23 @@ def test_messages_filter_and_order(store):
     store.save_message(msg("2.2.2.2", 1, "other", "2026-01-01 00:00:02"))
     store.save_message(msg("1.1.1.1", 1, "b", "2026-01-01 00:00:03"))
     store.save_message(msg("1.1.1.1", 1, "c", "2026-01-01 00:00:04"))
-    assert [m.text for m in store.messages("1.1.1.1")] == ["a", "b", "c"]
-    assert [m.text for m in store.messages("1.1.1.1", limit=2)] == ["b", "c"]
+    assert [m.text for m in store.messages(peer="1.1.1.1")] == ["a", "b", "c"]
+    assert [m.text for m in store.messages(peer="1.1.1.1", limit=2)] == ["b", "c"]
     assert len(store.messages()) == 4
 
 
-def test_delete_messages_for_ip_returns_count(store):
+def test_delete_messages_for_peer_returns_count(store):
     store.save_message(msg("1.1.1.1", 1, "a", "2026-01-01 00:00:01"))
     store.save_message(msg("1.1.1.1", 2, "b", "2026-01-01 00:00:02"))
     store.save_message(msg("2.2.2.2", 1, "c", "2026-01-01 00:00:03"))
-    assert store.delete_messages_for_ip("1.1.1.1") == 2
+    assert store.delete_messages_for_peer("1.1.1.1") == 2
     assert len(store.messages()) == 1
 
 
-def test_key_for_ip(store):
-    assert store.key_for_ip("1.2.3.4") is None
+def test_key_for_peer(store):
+    assert store.key_for_peer("1.2.3.4") is None
     store.save_connection("1.2.3.4", 6443, "#FF7B72")
-    assert store.key_for_ip("1.2.3.4") == "1.2.3.4:6443"
+    assert store.key_for_peer("1.2.3.4") == "1.2.3.4:6443"
 
 
 def test_settings_roundtrip(store):
@@ -174,12 +174,12 @@ def test_undecrypted_roundtrip_and_resolve(store):
     mid = store.save_message(Message("2026-01-01 00:00:01", "9.9.9.9", 5555, "", "in", "undecrypted",
                                      payload=data))
     store.save_message(msg("9.9.9.9", 5555, "normal", "2026-01-01 00:00:02"))
-    [m] = store.undecrypted_messages("9.9.9.9")
+    [m] = store.undecrypted_messages(["9.9.9.9"])
     assert (m.id, m.payload, m.status) == (mid, data, "undecrypted")
-    assert store.undecrypted_messages("1.1.1.1") == []
-    store.resolve_message(mid, "now readable", 6000)
-    assert store.undecrypted_messages("9.9.9.9") == []
-    resolved = store.messages("9.9.9.9")[0]
+    assert store.undecrypted_messages(["1.1.1.1"]) == []
+    store.resolve_message(mid, "now readable", 6000, "9.9.9.9")
+    assert store.undecrypted_messages(["9.9.9.9"]) == []
+    resolved = store.messages(peer="9.9.9.9")[0]
     assert (resolved.text, resolved.port, resolved.status, resolved.payload) == (
         "now readable", 6000, "success", None)
     assert raw(store, "SELECT payload FROM messages WHERE id = ?", mid) == [(None,)]
@@ -196,7 +196,7 @@ def test_delete_message_only_deletes_undecrypted_rows(store):
 
 def test_resolve_message_only_updates_undecrypted_rows(store):
     good = store.save_message(Message("2026-12-07 10:00:01", "10.0.0.1", 5555, "keep", "in"))
-    store.resolve_message(good, "overwritten", 6000)
+    store.resolve_message(good, "overwritten", 6000, "10.0.0.1")
     [m] = store.messages()
     assert (m.id, m.text, m.port, m.status) == (good, "keep", 5555, "success")
 
@@ -330,3 +330,51 @@ def test_reset_scrubs_old_ciphertext_from_the_file(store):
     store.reset_encrypted_data()
     data = store.db_path.read_bytes()
     assert cipher.encode() not in data and wrapped.encode() not in data
+
+
+def test_upgrade_fills_peer_from_ip(tmp_path):
+    from chatter.storage import ChatStore
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, ip TEXT, "
+               "port INTEGER, message TEXT, delivery_status TEXT DEFAULT 'success', "
+               "direction TEXT NOT NULL DEFAULT 'in', payload TEXT)")
+    for i, ip in enumerate(["1.1.1.1", "2.2.2.2", "1.1.1.1"]):
+        db.execute("INSERT INTO messages (timestamp, ip, port, message, direction) "
+                   "VALUES (?, ?, 5, 'x', 'in')",
+                   (f"2026-01-01 00:00:0{i}", ip))
+    db.commit()
+    db.close()
+    s = ChatStore(path)
+    s.init_schema()
+    s.init_schema()  # idempotent
+    assert raw(s, "SELECT COUNT(*) FROM messages WHERE peer = ip") == [(3,)]
+    assert len(s.messages(peer="1.1.1.1")) == 2
+    assert len(s.messages(peer="2.2.2.2")) == 1
+    assert s.delete_messages_for_peer("1.1.1.1") == 2
+    assert [m.ip for m in s.messages()] == ["2.2.2.2"]
+
+
+def test_peer_defaults_to_ip_and_can_differ(store):
+    store.save_message(Message("2026-01-01 00:00:01", "73.1.2.3", 5, "a", "in", peer="carl.example.net"))
+    store.save_message(msg("73.1.2.3", 5, "b", "2026-01-01 00:00:02"))
+    assert [m.text for m in store.messages(peer="carl.example.net")] == ["a"]
+    assert [m.text for m in store.messages(peer="73.1.2.3")] == ["b"]
+    assert {m.ip for m in store.messages()} == {"73.1.2.3"}
+    assert {m.peer for m in store.messages()} == {"carl.example.net", "73.1.2.3"}
+
+
+def test_undecrypted_by_peers_and_resolve_sets_peer(store):
+    mid = store.save_message(Message("2026-01-01 00:00:01", "73.1.2.3", 5555, "", "in", "undecrypted",
+                                     payload=b"frame", peer="73.1.2.3"))
+    assert [m.id for m in store.undecrypted_messages(["carl.example.net", "73.1.2.3"])] == [mid]
+    assert store.undecrypted_messages([]) == []
+    store.resolve_message(mid, "hi", 7000, "carl.example.net")
+    [m] = store.messages(peer="carl.example.net")
+    assert (m.text, m.port, m.peer, m.ip, m.status) == ("hi", 7000, "carl.example.net", "73.1.2.3", "success")
+
+
+def test_ipv6_connection_key(store):
+    store.save_connection("2001:db8::5", 6443, "#FF7B72")
+    assert store.connections()[0].key == "[2001:db8::5]:6443"
+    assert store.key_for_peer("2001:db8::5") == "[2001:db8::5]:6443"

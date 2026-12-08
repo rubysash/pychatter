@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from chatter.address import format_key
 from chatter.crypto import DecryptionError
 from chatter.vault import DB_KEY_SETTING, Vault
 
@@ -24,7 +25,7 @@ class Connection:
 
     @property
     def key(self) -> str:
-        return f"{self.ip}:{self.port}"
+        return format_key(self.ip, self.port)
 
     @property
     def name(self) -> str:
@@ -46,6 +47,7 @@ class Message:
     status: str = "success"  # success | failure | undecrypted | unencrypted
     id: int | None = None
     payload: bytes | None = None
+    peer: str = ""  # the contact's address (or the sender IP); "" means the same as ip
 
 
 class ResetScrubError(Exception):
@@ -75,7 +77,8 @@ CREATE TABLE IF NOT EXISTS messages (
     message TEXT,
     delivery_status TEXT DEFAULT 'success',
     direction TEXT NOT NULL DEFAULT 'in',
-    payload TEXT
+    payload TEXT,
+    peer TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -87,7 +90,7 @@ CREATE TABLE IF NOT EXISTS seen_ids (
 );
 """
 
-_MSG_COLS = "id, timestamp, ip, port, message, delivery_status, direction, payload"
+_MSG_COLS = "id, timestamp, ip, port, message, delivery_status, direction, payload, peer"
 _CONN_COLS = "ip, port, color, nickname, password, old_password, send_salt"
 
 
@@ -150,6 +153,10 @@ class ChatStore:
     def init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            if "peer" not in {r[1] for r in conn.execute("PRAGMA table_info(messages)")}:
+                conn.execute("ALTER TABLE messages ADD COLUMN peer TEXT")
+            conn.execute("UPDATE messages SET peer = ip WHERE peer IS NULL")
+            conn.execute("CREATE INDEX IF NOT EXISTS messages_peer ON messages (peer)")
 
     # Encryption helpers
     def _enc(self, plaintext: str | bytes, aad: bytes) -> str:
@@ -189,12 +196,12 @@ class ChatStore:
         )
 
     def _to_message(self, row: tuple) -> Message:
-        id_, ts, ip, port, text, status, direction, payload = row
+        id_, ts, ip, port, text, status, direction, payload, peer = row
         port = int(port)
         shown = self._dec_text(text, _msg_aad("message", ts, ip, port, direction)) if text else ""
         raw = self._dec(payload, _msg_aad("payload", ts, ip, port, direction)) if payload else None
         return Message(ts, ip, port, UNREADABLE_TEXT if shown is None else shown, direction,
-                       status or "success", id_, raw)
+                       status or "success", id_, raw, peer or ip)
 
     # Connections
     def connections(self) -> list[Connection]:
@@ -255,12 +262,13 @@ class ChatStore:
         with self._connect() as conn:
             conn.execute("DELETE FROM connections WHERE ip = ? AND port = ?", (ip, port))
 
-    def key_for_ip(self, ip: str) -> str | None:
+    def key_for_peer(self, peer: str) -> str | None:
+        """The key of the first contact (by id) with this address."""
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT ip, port FROM connections WHERE ip = ? ORDER BY id LIMIT 1", (ip,)
+                "SELECT ip, port FROM connections WHERE ip = ? ORDER BY id LIMIT 1", (peer,)
             ).fetchone()
-        return f"{row[0]}:{row[1]}" if row else None
+        return format_key(row[0], int(row[1])) if row else None
 
     # Messages
     def save_message(self, msg: Message) -> int:
@@ -271,15 +279,17 @@ class ChatStore:
                 msg.payload, _msg_aad("payload", msg.timestamp, msg.ip, msg.port, msg.direction))
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO messages (timestamp, ip, port, message, delivery_status, direction, payload) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (msg.timestamp, msg.ip, msg.port, text, msg.status, msg.direction, payload),
+                "INSERT INTO messages (timestamp, ip, port, message, delivery_status, direction, payload, "
+                "peer) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (msg.timestamp, msg.ip, msg.port, text, msg.status, msg.direction, payload,
+                 msg.peer or msg.ip),
             )
             return int(cur.lastrowid)
 
-    def messages(self, ip: str | None = None, limit: int = 100) -> list[Message]:
-        """The newest `limit` messages (optionally for one IP), oldest first."""
-        where, args = ("WHERE ip = ?", (ip,)) if ip is not None else ("", ())
+    def messages(self, peer: str | None = None, limit: int = 100) -> list[Message]:
+        """The newest `limit` messages (optionally for one peer), oldest first."""
+        where, args = ("WHERE peer = ?", (peer,)) if peer is not None else ("", ())
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT {_MSG_COLS} FROM messages {where} ORDER BY timestamp DESC, id DESC LIMIT ?",
@@ -287,16 +297,20 @@ class ChatStore:
             ).fetchall()
         return [self._to_message(r) for r in reversed(rows)]
 
-    def undecrypted_messages(self, ip: str) -> list[Message]:
+    def undecrypted_messages(self, peers: list[str]) -> list[Message]:
+        """Undecrypted messages whose peer is any of `peers`."""
+        if not peers:
+            return []
+        marks = ", ".join("?" * len(peers))
         with self._connect() as conn:
             rows = conn.execute(
-                f"SELECT {_MSG_COLS} FROM messages WHERE ip = ? AND delivery_status = 'undecrypted' "
-                "ORDER BY timestamp, id", (ip,)).fetchall()
+                f"SELECT {_MSG_COLS} FROM messages WHERE peer IN ({marks}) "
+                "AND delivery_status = 'undecrypted' ORDER BY timestamp, id", tuple(peers)).fetchall()
         return [self._to_message(r) for r in rows]
 
-    def resolve_message(self, msg_id: int, text: str, port: int) -> None:
-        """Store the decrypted text of an undecrypted message that came from `port`
-        (any other row is left as it is)."""
+    def resolve_message(self, msg_id: int, text: str, port: int, peer: str) -> None:
+        """Store the decrypted text of an undecrypted message that came from `port`,
+        and file it under `peer` (any other row is left as it is)."""
         with self._connect() as conn:
             row = conn.execute("SELECT timestamp, ip, direction FROM messages "
                                "WHERE id = ? AND delivery_status = 'undecrypted'", (msg_id,)).fetchone()
@@ -304,18 +318,19 @@ class ChatStore:
                 return
             ts, ip, direction = row
             conn.execute(
-                "UPDATE messages SET port = ?, message = ?, delivery_status = 'success', payload = NULL "
+                "UPDATE messages SET port = ?, peer = ?, message = ?, delivery_status = 'success', "
+                "payload = NULL "
                 "WHERE id = ? AND delivery_status = 'undecrypted'",
-                (port, self._enc(text, _msg_aad("message", ts, ip, port, direction)), msg_id))
+                (port, peer, self._enc(text, _msg_aad("message", ts, ip, port, direction)), msg_id))
 
     def delete_message(self, msg_id: int) -> None:
         """Delete one undecrypted message (a replay found on retry); any other row is kept."""
         with self._connect() as conn:
             conn.execute("DELETE FROM messages WHERE id = ? AND delivery_status = 'undecrypted'", (msg_id,))
 
-    def delete_messages_for_ip(self, ip: str) -> int:
+    def delete_messages_for_peer(self, peer: str) -> int:
         with self._connect() as conn:
-            return conn.execute("DELETE FROM messages WHERE ip = ?", (ip,)).rowcount
+            return conn.execute("DELETE FROM messages WHERE peer = ?", (peer,)).rowcount
 
     # Seen ids (replay protection)
     def is_seen(self, msg_id: str) -> bool:
