@@ -3,6 +3,7 @@ import webbrowser
 import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
+import sqlite3
 import threading
 import queue
 import socket
@@ -308,7 +309,10 @@ def save_connection(ip, port, color=None):
     """
     if not is_valid_hex(color):
         color = CONNECTION_COLORS.get(color) or next_unused_color()
-    store.save_connection(ip, port, color)
+    try:
+        store.save_connection(ip, port, color)
+    except sqlite3.Error as e:
+        messagebox.showerror("Database Error", f"Failed to save connection: {e}")
 
 def delete_connection(ip, port):
     """Remove a saved connection. Its message history is left in place."""
@@ -712,11 +716,7 @@ def add_connection(ip_entry, port_entry, color_var, connections_listbox, ip_drop
     except ValueError:
         messagebox.showerror("Error", "Port must be a number")
         return
-    try:
-        save_connection(ip, port, color_var.get())
-    except Exception as e:
-        messagebox.showerror("Error", f"Failed to add connection: {e}")
-        return
+    save_connection(ip, port, color_var.get())
 
     refresh_connections(connections_listbox, ip_dropdown, selected_connection)
     selected_connection.set(f"{ip}:{port}")  # Ready to send to the new connection
