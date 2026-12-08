@@ -1,6 +1,10 @@
 # pychatter
 Python Chat Client so everything not going through big data collection server.
 
+![PyChatter chat window with a sample conversation](docs/images/chat-window.png)
+
+*Sample conversation, made-up names and addresses. Each connection speaks in its own color; your own messages are white.*
+
 ## etc
 
 - Run the pychatter.py after installing the requirements.txt
