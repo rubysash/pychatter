@@ -33,19 +33,20 @@ The window can be locked behind a password so people walking past can't read you
   30 seconds for every failure after that. Nothing is ever locked out or wiped.
 - **While locked:** your server keeps receiving and saving messages, sounds still play and the title may
   flash "New Message!", but no message text, IPs or connection names are shown. Messages that arrived
-  while locked are in the log when you unlock.
+  while locked are in the log when you unlock (unless Freeze is on - they appear when you turn it off).
 
 **What it does not protect.** This is a privacy screen, not encryption. It only hides the window: the
 message history in `chat_app.db` stays readable by anyone who can open that file (another account
 with access to the folder, an administrator, malware, a copied disk or backup). The password is stored
-only as a salted scrypt hash, but anyone who can edit the database can remove the lock. Encrypting the
+only as a salted scrypt hash, but anyone who can edit the database can remove the lock. Anyone using your Windows
+account can remove the lock or open `chat_app.db`, so lock Windows (Win+L) when you step away. Encrypting the
 history is a separate item on the Todo list.
 
-A dialog that is already open when the window locks (for example a Delete Logs or Delete Connection
+A dialog or menu that is already open when the window locks (for example a Delete Logs or Delete Connection
 confirmation, which names the IP) stays on screen until it is dismissed; confirming a delete after the
 lock has come up does nothing.
 
-**Forgot the password?** Close the app, open a Command Prompt in the pychatter folder and run:
+**Forgot the password?** Close the app, open a Command Prompt in the pychatter folder and run (or `python` if you don't use a .venv):
 
 ```
 .venv\Scripts\python -c "import sqlite3; c=sqlite3.connect('chat_app.db'); c.execute(\"DELETE FROM settings WHERE key='lock_password_hash'\"); c.commit()"
