@@ -104,8 +104,8 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
   - `class ChatStore(db_path: Path)` with `init_schema() -> None`, `connections() -> list[Connection]`, `connection_colors() -> dict[str, str]`, `save_connection(ip: str, port: int, color: str) -> None` (upsert), `delete_connection(ip: str, port: int) -> None`, `save_message(msg: Message) -> int` (returns the new id), `messages(ip: str | None = None, limit: int = 100) -> list[Message]` (oldest first), `latest_message_id() -> int` (0 when empty), `delete_messages_for_ip(ip: str) -> int`, `key_for_ip(ip: str) -> str | None`, `get_setting(key: str, default: str | None = None) -> str | None`, `set_setting(key: str, value: str) -> None`
 - Fixtures in `conftest.py`: `store` (a `ChatStore` on `tmp_path / "chat.db"`, schema initialized) and `tk_root` (a `tb.Window(themename="darkly")`, withdrawn, destroyed after the test)
 
-- [ ] **Step 1: Create `requirements-dev.txt`** with `-r requirements.txt`, `pytest`, `ruff`, `numpy==2.2.1`, `colorama==0.4.6`, `cryptography`, then install it.
-- [ ] **Step 2: Write the failing tests** in `tests/test_storage.py`:
+- [x] **Step 1: Create `requirements-dev.txt`** with `-r requirements.txt`, `pytest`, `ruff`, `numpy==2.2.1`, `colorama==0.4.6`, `cryptography`, then install it.
+- [x] **Step 2: Write the failing tests** in `tests/test_storage.py`:
   - `test_save_and_list_connections`: save two, `connections()` returns both, `key == "1.2.3.4:6443"`.
   - `test_upsert_changes_color`: saving the same ip:port twice leaves one row with the new color.
   - `test_delete_connection_keeps_messages`: messages for that IP survive the delete.
@@ -115,11 +115,13 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
   - `test_settings_roundtrip`: `get_setting("x") is None`, then `set_setting("x", "1")` and `get_setting("x") == "1"`.
   - `test_migrates_v110_database`: build a DB with the v1.1.0 `CREATE TABLE` statements (copy them from the current `init_db`), insert connection `("10.0.0.1", 6443, "red")`, one row on port 6443 and one on port 51000; after `init_schema()` the 6443 row has `direction == "out"` and the 51000 row `"in"`.
   - `test_db_path_independent_of_cwd`: `os.chdir(tmp_path)`, then `config.DB_PATH.is_absolute()` and `DB_PATH.parent == APP_DIR`.
-- [ ] **Step 3: Run** `.venv/Scripts/python.exe -m pytest tests/test_storage.py -q`. Expected: FAIL (`ModuleNotFoundError: chatter.storage`).
-- [ ] **Step 4: Implement `ChatStore`.** Use one `_connect()` context manager (commit on success, always close) for every method. `init_schema()` creates `connections`, `messages` (with `direction TEXT NOT NULL DEFAULT 'in'`) and `settings(key TEXT PRIMARY KEY, value TEXT)`. If `messages` lacks `direction`, add it and backfill `'out'` where `port` is a saved connection's port (today's rule, applied once).
-- [ ] **Step 5: Switch `pychatter.py` to `ChatStore`**: one module-level `store = ChatStore(DB_PATH)` for now (Task 7 removes it); `handle_client` saves `direction="in"` and `send_message` saves `direction="out"`.
-- [ ] **Step 6: Run** the full suite plus `python pychatter.py` (send one message to yourself). Expected: PASS, and the message appears.
-- [ ] **Step 7: Commit** `refactor: add ChatStore with direction column and absolute DB path`
+- [x] **Step 3: Run** `.venv/Scripts/python.exe -m pytest tests/test_storage.py -q`. Expected: FAIL (`ModuleNotFoundError: chatter.storage`).
+- [x] **Step 4: Implement `ChatStore`.** Use one `_connect()` context manager (commit on success, always close) for every method. `init_schema()` creates `connections`, `messages` (with `direction TEXT NOT NULL DEFAULT 'in'`) and `settings(key TEXT PRIMARY KEY, value TEXT)`. If `messages` lacks `direction`, add it and backfill `'out'` where `port` is a saved connection's port (today's rule, applied once).
+- [x] **Step 5: Switch `pychatter.py` to `ChatStore`**: one module-level `store = ChatStore(DB_PATH)` for now (Task 7 removes it); `handle_client` saves `direction="in"` and `send_message` saves `direction="out"`.
+- [x] **Step 6: Run** the full suite plus `python pychatter.py` (send one message to yourself). Expected: PASS, and the message appears.
+- [x] **Step 7: Commit** `refactor: add ChatStore with direction column and absolute DB path`
+
+> **Done:** `b77a624`, `e8e558a`. 13 tests passing. R1 check: creating a `tb.Window` per test is stable, so `tk_root` stays per-test. Deviation: `pychatter.save_connection` keeps the v1.1.0 "Database Error" dialog around `ChatStore.save_connection` (which raises); Task 7 must preserve that behavior. Deferred minors are in the ledger for the final review.
 
 ### Task 2: `colors.py`
 
