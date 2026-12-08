@@ -29,6 +29,11 @@ class ServerControl:
     def is_running(self) -> bool:
         return self._server.is_running
 
+    @property
+    def saved_port(self) -> int:
+        """The port remembered from the last successful start."""
+        return self._prefs.server_port
+
     def add_listener(self, callback: Callable[[], None]) -> None:
         self._listeners.append(callback)
 
