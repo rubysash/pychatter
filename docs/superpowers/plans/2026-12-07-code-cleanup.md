@@ -130,17 +130,19 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
 **Interfaces:**
 - Produces: `relative_luminance(hex_color: str) -> float`, `contrast_ratio(fg: str, bg: str = LOG_BG) -> float`, `is_valid_hex(color: str | None) -> bool`, `is_readable(color: str | None) -> bool` (valid and ≥ `WCAG_AA`), `color_option_label(name: str, hex_color: str) -> str`, `color_name_for(hex_color: str) -> str`, `next_unused_color(used: Iterable[str]) -> str`
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_contrast_known_values`: `round(contrast_ratio("#FFFFFF"), 2) == 13.39` and `round(contrast_ratio("#000000", "#FFFFFF"), 1) == 21.0`.
   - `test_palette_all_aa`: every `CONNECTION_COLORS` value satisfies `is_readable`.
   - `test_label_format`: `color_option_label("Sky", "#79C0FF") == "Sky  (6.9:1 AA)"`, and Lemon's label ends with `"AAA)"`.
   - `test_next_unused_skips_used_case_insensitive`: with `used={"#ff7b72"}` it returns `"#FFA657"`.
   - `test_next_unused_cycles_when_full`: with all 15 used it returns a palette color.
   - `test_invalid_hex`: `None`, `"red"` and `"#12345"` are all invalid.
-- [ ] **Step 2: Run.** Expected: FAIL (module missing).
-- [ ] **Step 3: Move the functions** from `pychatter.py`. `next_unused_color` takes `used` instead of querying the DB.
-- [ ] **Step 4: Run the suite.** Expected: PASS.
-- [ ] **Step 5: Commit** `refactor: extract WCAG color helpers`
+- [x] **Step 2: Run.** Expected: FAIL (module missing).
+- [x] **Step 3: Move the functions** from `pychatter.py`. `next_unused_color` takes `used` instead of querying the DB.
+- [x] **Step 4: Run the suite.** Expected: PASS.
+- [x] **Step 5: Commit** `refactor: extract WCAG color helpers`
+
+> **Done:** `05ad0fe`. 20 tests passing. `pychatter.py` has a temporary `next_free_color()` wrapper that passes the DB's used colors; it goes away in Task 7.
 
 ### Task 3: `network.py`
 
