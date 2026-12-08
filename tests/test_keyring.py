@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from chatter import wire
 from chatter.keyring import KeyRing
+from chatter.resolver import Resolver
 
 
 def conn(ip, port, password="", old_password="", unreadable=False, salt=b"s" * 16):
@@ -125,3 +126,194 @@ def test_decoded_carries_the_sender_ts():
     assert abs(ring.decode("10.0.0.1", sealed, now).ts - now) < 5
     assert ring.decode("10.0.0.1", sealed, now + 31 * 86400).ts is not None  # too_old too
     assert ring.decode("10.0.0.1", b"plain", now).ts is None
+
+
+# --- hostname contacts (v2.4.0) ---
+
+class FakeClock:
+    def __init__(self, t: float = 1000.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class FakeLookup:
+    def __init__(self, answers: dict) -> None:
+        self.answers = answers
+        self.calls: list[str] = []
+
+    def __call__(self, host: str) -> frozenset[str]:
+        self.calls.append(host)
+        answer = self.answers[host]
+        if isinstance(answer, BaseException):
+            raise answer
+        return frozenset(answer)
+
+
+def sealed_for(password, text="hi"):
+    sender = KeyRing()
+    sender.update([conn("9.9.9.9", 1, password)])
+    data, _ = sender.encode("9.9.9.9:1", text)
+    return data
+
+
+def resolving_ring(answers, clock=None, timeout=3.0):
+    lookup = FakeLookup(answers)
+    return KeyRing(Resolver(lookup=lookup, timeout=timeout, clock=clock or FakeClock())), lookup
+
+
+def test_peer_for_literal_contacts():
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 5000, "pw"), conn("10.0.0.2", 5000)])
+    now = time.time()
+    assert ring.decode("10.0.0.1", sealed_for("pw"), now).peer == "10.0.0.1"
+    assert ring.decode("10.0.0.1", b"plain", now).peer == "10.0.0.1"
+    assert ring.decode("10.0.0.1", sealed_for("nope"), now).peer == "10.0.0.1"
+    assert ring.decode("10.0.0.2", b"plain", now).peer == "10.0.0.2"
+    assert ring.decode("10.0.0.1", sealed_for("pw"), now + 31 * 86400).peer == "10.0.0.1"
+    assert ring.decode("9.9.9.9", b"plain", now).peer == "9.9.9.9"
+
+
+def test_hostname_contact_followed_after_ip_change():
+    clock = FakeClock()
+    ring, lookup = resolving_ring({"carl.example.net": {"1.1.1.1"}}, clock)
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    ring.resolver.refresh(["carl.example.net"])
+    assert ring.decode("1.1.1.1", sealed_for("carl-pw"), time.time()).peer == "carl.example.net"
+    lookup.calls.clear()
+    clock.t += 600
+    lookup.answers["carl.example.net"] = {"2.2.2.2"}
+    d = ring.decode("2.2.2.2", sealed_for("carl-pw", "moved"), time.time())
+    assert (d.status, d.text, d.conn_key, d.peer) == ("success", "moved", "carl.example.net:7000",
+                                                      "carl.example.net")
+    assert lookup.calls == ["carl.example.net"]
+
+
+def test_hostname_contact_matched_on_first_message():
+    ring, lookup = resolving_ring({"carl.example.net": {"2.2.2.2"}})
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    d = ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time())
+    assert (d.status, d.peer) == ("success", "carl.example.net")
+    assert lookup.calls == ["carl.example.net"]
+    ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time())
+    assert lookup.calls == ["carl.example.net"]  # cached now
+
+
+def test_shared_router_ip():
+    ring, lookup = resolving_ring({"carl.example.net": {"5.5.5.5"}})
+    ring.update([conn("5.5.5.5", 6443, "A-pass"), conn("carl.example.net", 7000, "B-pass")])
+    ring.resolver.refresh(["carl.example.net"])
+    now = time.time()
+    d = ring.decode("5.5.5.5", sealed_for("B-pass"), now)
+    assert (d.status, d.conn_key, d.peer) == ("success", "carl.example.net:7000", "carl.example.net")
+    d = ring.decode("5.5.5.5", sealed_for("A-pass"), now)
+    assert (d.status, d.conn_key, d.peer) == ("success", "5.5.5.5:6443", "5.5.5.5")
+    d = ring.decode("5.5.5.5", b"plain", now)
+    assert (d.status, d.peer) == ("unencrypted", "5.5.5.5")  # ambiguous: the sender IP
+    d = ring.decode("5.5.5.5", sealed_for("C-pass"), now)
+    assert (d.status, d.peer) == ("undecrypted", "5.5.5.5")
+    assert lookup.calls == ["carl.example.net"]
+
+
+def test_plain_from_single_hostname_match_names_the_contact():
+    ring, _ = resolving_ring({"carl.example.net": {"5.5.5.5"}})
+    ring.update([conn("carl.example.net", 7000)])
+    d = ring.decode("5.5.5.5", b"plain", time.time())
+    assert (d.status, d.peer) == ("success", "carl.example.net")
+
+
+def test_same_address_two_ports_is_one_peer():
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 5000, "A"), conn("10.0.0.1", 6000, "B")])
+    assert ring.decode("10.0.0.1", b"plain", time.time()).peer == "10.0.0.1"
+
+
+def test_unknown_sender_peer_is_ip():
+    ring, lookup = resolving_ring({"carl.example.net": {"1.1.1.1"}})
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    now = time.time()
+    d = ring.decode("8.8.8.8", b"hello", now)
+    assert (d.status, d.text, d.conn_key, d.peer) == ("success", "hello", None, "8.8.8.8")
+    d = ring.decode("8.8.8.8", sealed_for("carl-pw"), now)
+    assert (d.status, d.peer) == ("undecrypted", "8.8.8.8")
+    assert lookup.calls == ["carl.example.net"]  # looked up once, then fresh
+
+
+def test_no_lookup_when_literal_match():
+    ring, lookup = resolving_ring({"carl.example.net": {"1.1.1.1"}})
+    ring.update([conn("10.0.0.1", 5000, "pw"), conn("carl.example.net", 7000, "carl-pw")])
+    now = time.time()
+    assert ring.decode("10.0.0.1", sealed_for("pw"), now).status == "success"
+    assert ring.decode("10.0.0.1", b"plain", now).status == "unencrypted"
+    assert lookup.calls == []
+
+
+def test_unopened_frame_from_known_ip_refreshes_stale_hosts():
+    # Carl moved behind the same router as an IP contact: the IP contact matches
+    # literally, but its password doesn't open Carl's frame, so stale names are looked up.
+    ring, lookup = resolving_ring({"carl.example.net": {"5.5.5.5"}})
+    ring.update([conn("5.5.5.5", 6443, "A-pass"), conn("carl.example.net", 7000, "B-pass")])
+    d = ring.decode("5.5.5.5", sealed_for("B-pass"), time.time())
+    assert (d.status, d.peer) == ("success", "carl.example.net")
+    assert lookup.calls == ["carl.example.net"]
+
+
+def test_decode_without_refresh_never_looks_up():
+    ring, lookup = resolving_ring({"carl.example.net": {"2.2.2.2"}})
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    d = ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time(), refresh=False)
+    assert (d.status, d.peer) == ("undecrypted", "2.2.2.2")
+    assert lookup.calls == []
+    ring.resolver.refresh(["carl.example.net"])
+    d = ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time(), refresh=False)
+    assert (d.status, d.peer) == ("success", "carl.example.net")
+
+
+def test_dns_hanging_still_decodes_as_unknown():
+    release = threading.Event()
+
+    def hang(host):
+        release.wait(10)
+        return frozenset({"2.2.2.2"})
+
+    ring = KeyRing(Resolver(lookup=hang, timeout=0.2, clock=FakeClock()))
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    try:
+        start = time.monotonic()
+        d = ring.decode("2.2.2.2", b"hello", time.time())
+        assert time.monotonic() - start < 2
+        assert (d.status, d.text, d.peer) == ("success", "hello", "2.2.2.2")
+    finally:
+        release.set()
+
+
+def test_no_resolver_hostname_contacts_never_match():
+    ring = KeyRing()
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    d = ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time())
+    assert (d.status, d.peer) == ("undecrypted", "2.2.2.2")
+    assert ring.addresses_for("carl.example.net:7000") == ["carl.example.net"]
+    ring.note_sent("carl.example.net:7000", ["2.2.2.2"])  # no resolver: ignored
+
+
+def test_addresses_for_and_note_sent():
+    ring, lookup = resolving_ring({})
+    ring.update([conn("carl.example.net", 7000, "carl-pw"), conn("10.0.0.1", 5000)])
+    assert ring.addresses_for("carl.example.net:7000") == ["carl.example.net"]
+    ring.note_sent("carl.example.net:7000", ["2.2.2.2", "::ffff:1.1.1.1", "bogus%addr"])
+    assert ring.addresses_for("carl.example.net:7000") == ["carl.example.net", "1.1.1.1", "2.2.2.2"]
+    ring.note_sent("10.0.0.1:5000", ["10.0.0.1"])  # IP contacts have nothing to remember
+    assert ring.addresses_for("10.0.0.1:5000") == ["10.0.0.1"]
+    assert ring.addresses_for("[2001:db8::5]:6443") == ["2001:db8::5"]
+    assert ring.addresses_for("garbage") == []
+    d = ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time())
+    assert (d.status, d.peer) == ("success", "carl.example.net")
+    assert lookup.calls == []  # note_sent made the entry fresh
+
+
+def test_addresses_for_with_refresh():
+    ring, lookup = resolving_ring({"carl.example.net": {"2.2.2.2"}})
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    assert ring.addresses_for("carl.example.net:7000", refresh=True) == ["carl.example.net", "2.2.2.2"]
+    assert lookup.calls == ["carl.example.net"]

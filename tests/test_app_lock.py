@@ -347,7 +347,8 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     assert app.message_input.recipient_label.cget("text") == NO_RECIPIENT
     assert app.log_heading.cget("text") == "Logs for: All Messages"
     assert app.badge.label.cget("text") == ALL_TEXT
-    assert not app.keyring.has_unreadable("10.0.4.1:7000") and app.keyring._snapshot() == ({}, {})
+    assert not app.keyring.has_unreadable("10.0.4.1:7000") and app.keyring._snapshot().by_key == {}
+    assert app.keyring._snapshot().by_address == {}
     new_pw = "Brand-New-Pass-9"
     assert app.lock.create_password(new_pw, new_pw) is None
     tk_root.update()
