@@ -85,7 +85,7 @@ destroys the history without revealing it.
   with the other person out of band (in person or by phone, not over this chat), then both of you right-click
   the other and choose **Set Password…** (same rules as the lock password). Leave both fields empty and
   save to remove it; the chat is then no longer encrypted.
-- **Not encrypted:** a connection without a password flashes red in the list, and the badge next to **Lock**
+- **Not encrypted:** a connection without a password shows the biohazard sign and flashes red in the list, and the badge next to **Lock**
   reads "Some chats NOT encrypted" (red, flashing) instead of "All chats encrypted" (green).
 - **If it can't be read:** a message that can't be decrypted shows `name: [invalid decryption, right-click
   the user]`: the passwords differ, or you haven't set a password for them yet, so set the right one and the
@@ -107,6 +107,13 @@ destroys the history without revealing it.
 - **Log Font Size** and **Connections Font Size** (8-20).
 
 Your choices are saved in `chat_app.db` as soon as you pick them.
+
+## Changes in 2.1.0
+
+- **Per-connection icons.** Each connection in the list now shows a green lock (encrypted) or a biohazard
+  sign (not encrypted) before its name; the biohazard flashes red with the name. The badge next to **Lock**
+  is unchanged.
+- The Connections list is now a tree view; search, selection, right-click menu and colors work as before.
 
 ## Changes in 2.0.0
 
