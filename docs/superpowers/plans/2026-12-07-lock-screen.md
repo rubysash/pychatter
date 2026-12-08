@@ -56,7 +56,7 @@
 **Interfaces:**
 - Produces: constants `MIN_PASSWORD_LENGTH = 8`, `PASSWORD_KEY = "lock_password_hash"`, `IDLE_KEY = "lock_idle_minutes"`, `DEFAULT_IDLE_MINUTES = 5`. Functions `hash_password(password: str) -> str`, `verify_password(password: str, stored: str | None) -> bool`, `validate_new_password(password: str, confirm: str) -> str | None` (the error text, or None) and `backoff_seconds(failures: int) -> int`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_roundtrip`: `verify_password("correct horse", hash_password("correct horse"))` is True.
   - `test_wrong_password`: returns False.
   - `test_salted`: two hashes of the same password differ, and both verify.
@@ -65,10 +65,12 @@
   - `test_malformed_stored_is_false_not_error`: `None`, `""`, `"garbage"`, `"scrypt$x"` and `"scrypt$16384$8$1$!!$!!"` all return False.
   - `test_validate`: `("short", "short")` → `"Password must be at least 8 characters."`; `("longenough", "different1")` → `"Passwords don't match."`; `("longenough", "longenough")` → None.
   - `test_backoff`: `[backoff_seconds(n) for n in range(1, 9)] == [1, 2, 4, 8, 16, 30, 30, 30]` and `backoff_seconds(0) == 0`.
-- [ ] **Step 2: Run** `.venv/Scripts/python.exe -m pytest tests/test_auth.py -q`. Expected: FAIL (module missing).
-- [ ] **Step 3: Implement.** `verify_password` parses the stored parameters, recomputes with them and compares with `hmac.compare_digest`. Any parse or decode error returns False.
-- [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `feat: scrypt password hashing for lock screen`
+- [x] **Step 2: Run** `.venv/Scripts/python.exe -m pytest tests/test_auth.py -q`. Expected: FAIL (module missing).
+- [x] **Step 3: Implement.** `verify_password` parses the stored parameters, recomputes with them and compares with `hmac.compare_digest`. Any parse or decode error returns False.
+- [x] **Step 4: Run.** Expected: PASS.
+- [x] **Step 5: Commit** `feat: scrypt password hashing for lock screen`
+
+> **Done:** `60afeb9`, `6f4727b`. 103 tests passing. Added beyond the plan: tampered stored parameters (absurd n/r/p, non-ASCII digits, a 5000-digit value) return False without raising or exhausting memory; review caught the digit-length case.
 
 ### Task 2: `LockScreen`
 
