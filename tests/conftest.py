@@ -5,6 +5,9 @@ import pytest
 import ttkbootstrap as tb
 
 from chatter.storage import ChatStore
+from chatter.vault import DB_KEY_SETTING, Vault
+
+TEST_PW = "Test-Password-123"
 
 
 @pytest.fixture(autouse=True)
@@ -17,6 +20,8 @@ def fast_kdf(monkeypatch):
 def store(tmp_path):
     s = ChatStore(tmp_path / "chat.db")
     s.init_schema()
+    s.vault, setting = Vault.create(TEST_PW)
+    s.set_setting(DB_KEY_SETTING, setting)
     return s
 
 

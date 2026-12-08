@@ -1,10 +1,14 @@
 """All SQLite access for the chat app."""
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+from chatter.crypto import DecryptionError
+from chatter.vault import DB_KEY_SETTING, Vault
 
 
 @dataclass(frozen=True)
@@ -13,6 +17,10 @@ class Connection:
     port: int
     color: str
     nickname: str = ""
+    password: str = ""
+    old_password: str = ""
+    send_salt: bytes = b""
+    password_unreadable: bool = False
 
     @property
     def key(self) -> str:
@@ -23,6 +31,10 @@ class Connection:
         """What the UI shows: the nickname, or "ip:port" when there is none."""
         return self.nickname or self.key
 
+    @property
+    def encrypted(self) -> bool:
+        return bool(self.password) and not self.password_unreadable
+
 
 @dataclass(frozen=True)
 class Message:
@@ -31,9 +43,13 @@ class Message:
     port: int
     text: str
     direction: Literal["in", "out"]
-    status: str = "success"
+    status: str = "success"  # success | failure | undecrypted | unencrypted
     id: int | None = None
+    payload: bytes | None = None
 
+
+V1_NOTE_SETTING = "v1_backup"
+UNREADABLE_TEXT = "[unreadable]"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS connections (
@@ -42,6 +58,9 @@ CREATE TABLE IF NOT EXISTS connections (
     port INTEGER,
     color TEXT,
     nickname TEXT,
+    password TEXT,
+    old_password TEXT,
+    send_salt BLOB,
     UNIQUE(ip, port)
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -51,25 +70,63 @@ CREATE TABLE IF NOT EXISTS messages (
     port INTEGER,
     message TEXT,
     delivery_status TEXT DEFAULT 'success',
-    direction TEXT NOT NULL DEFAULT 'in'
+    direction TEXT NOT NULL DEFAULT 'in',
+    payload TEXT
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS seen_ids (
+    id TEXT PRIMARY KEY,
+    at TEXT
+);
 """
 
-_MSG_COLS = "id, timestamp, ip, port, message, delivery_status, direction"
+_MSG_COLS = "id, timestamp, ip, port, message, delivery_status, direction, payload"
+_CONN_COLS = "ip, port, color, nickname, password, old_password, send_salt"
 
 
-def _to_message(row: tuple) -> Message:
-    id_, ts, ip, port, text, status, direction = row
-    return Message(ts, ip, int(port), text, direction, status or "success", id_)
+def _conn_aad(col: str, ip: str, port: int) -> bytes:
+    return f"connections.{col}|{ip}:{port}".encode()
+
+
+def _msg_aad(col: str, ts: str, ip: str, port: int, direction: str) -> bytes:
+    return f"messages.{col}|{ts}|{ip}:{port}|{direction}".encode()
+
+
+def set_aside_v1(db_path: Path) -> Path | None:
+    """Move an unencrypted v1 database out of the way; return its new path."""
+    db_path = Path(db_path)
+    if not db_path.exists():
+        return None
+    conn = sqlite3.connect(db_path)
+    try:
+        keys = {r[0] for r in conn.execute(
+            "SELECT key FROM settings WHERE key IN (?, 'lock_password_hash')", (DB_KEY_SETTING,))}
+        if DB_KEY_SETTING in keys or "lock_password_hash" not in keys:
+            return None
+        has_data = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM messages) OR EXISTS(SELECT 1 FROM connections)").fetchone()[0]
+    except sqlite3.DatabaseError:
+        return None
+    finally:
+        conn.close()
+    if not has_data:
+        return None
+    target = db_path.with_name("chat_app-v1-unencrypted.db")
+    n = 2
+    while target.exists():
+        target = db_path.with_name(f"chat_app-v1-unencrypted-{n}.db")
+        n += 1
+    db_path.rename(target)
+    return target
 
 
 class ChatStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
+        self.vault: Vault | None = None
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -86,27 +143,57 @@ class ChatStore:
     def init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
-            if "nickname" not in [r[1] for r in conn.execute("PRAGMA table_info(connections)")]:
-                conn.execute("ALTER TABLE connections ADD COLUMN nickname TEXT")  # v1.5.0
-            columns = [r[1] for r in conn.execute("PRAGMA table_info(messages)")]
-            if "direction" not in columns:
-                # v1.1.0 database: add the column, then apply the old
-                # "port belongs to a saved connection => outgoing" rule once.
-                # One transaction (sqlite3 runs DDL in autocommit unless BEGIN
-                # is explicit), so a failed backfill also undoes the ALTER.
-                conn.execute("BEGIN")
-                conn.execute("ALTER TABLE messages ADD COLUMN direction TEXT NOT NULL DEFAULT 'in'")
-                conn.execute(
-                    "UPDATE messages SET direction = 'out' "
-                    "WHERE port IN (SELECT port FROM connections)"
-                )
+
+    # Encryption helpers
+    def _enc(self, plaintext: str | bytes, aad: bytes) -> str:
+        if self.vault is None:
+            raise RuntimeError("database is locked")
+        return self.vault.encrypt(plaintext, aad)
+
+    def _dec(self, field: str | None, aad: bytes) -> bytes | None:
+        """Plaintext bytes, or None when the field is empty, locked or unreadable."""
+        if not field or self.vault is None:
+            return None
+        try:
+            return self.vault.decrypt(field, aad)
+        except DecryptionError:
+            return None
+
+    def _dec_text(self, field: str | None, aad: bytes) -> str | None:
+        data = self._dec(field, aad)
+        if data is None:
+            return None
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    def _to_connection(self, row: tuple) -> Connection:
+        ip, port, color, nickname, password, old_password, salt = row
+        port = int(port)
+        pw = self._dec_text(password, _conn_aad("password", ip, port))
+        return Connection(
+            ip, port, color,
+            self._dec_text(nickname, _conn_aad("nickname", ip, port)) or "",
+            pw or "",
+            self._dec_text(old_password, _conn_aad("old_password", ip, port)) or "",
+            bytes(salt or b""),
+            password_unreadable=bool(password) and pw is None,
+        )
+
+    def _to_message(self, row: tuple) -> Message:
+        id_, ts, ip, port, text, status, direction, payload = row
+        port = int(port)
+        shown = self._dec_text(text, _msg_aad("message", ts, ip, port, direction)) if text else ""
+        raw = self._dec(payload, _msg_aad("payload", ts, ip, port, direction)) if payload else None
+        return Message(ts, ip, port, UNREADABLE_TEXT if shown is None else shown, direction,
+                       status or "success", id_, raw)
 
     # Connections
     def connections(self) -> list[Connection]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT ip, port, color, nickname FROM connections ORDER BY id").fetchall()
-        return [Connection(ip, int(port), color, nickname or "") for ip, port, color, nickname in rows]
+            rows = conn.execute(f"SELECT {_CONN_COLS} FROM connections ORDER BY id").fetchall()
+        return [self._to_connection(r) for r in rows]
 
     def connection_colors(self) -> dict[str, str]:
         return {c.key: c.color for c in self.connections()}
@@ -117,18 +204,45 @@ class ChatStore:
 
     def save_connection(self, ip: str, port: int, color: str, nickname: str | None = None) -> None:
         """Add or update a connection. A nickname of None keeps the saved one."""
+        stored = self._enc(nickname, _conn_aad("nickname", ip, port)) if nickname else nickname
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO connections (ip, port, color, nickname) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(ip, port) DO UPDATE SET color = excluded.color, "
                 "nickname = COALESCE(excluded.nickname, nickname)",
-                (ip, port, color, nickname),
+                (ip, port, color, stored),
             )
 
     def set_nickname(self, ip: str, port: int, nickname: str) -> None:
+        stored = self._enc(nickname, _conn_aad("nickname", ip, port)) if nickname else None
         with self._connect() as conn:
             conn.execute("UPDATE connections SET nickname = ? WHERE ip = ? AND port = ?",
-                         (nickname, ip, port))
+                         (stored, ip, port))
+
+    def set_password(self, ip: str, port: int, password: str) -> None:
+        """Set the connection password ("" clears it); the current one becomes the old one."""
+        with self._connect() as conn:
+            if not password:
+                conn.execute(
+                    "UPDATE connections SET password = NULL, old_password = NULL, send_salt = NULL "
+                    "WHERE ip = ? AND port = ?", (ip, port))
+                return
+            new = self._enc(password, _conn_aad("password", ip, port))
+            row = conn.execute("SELECT password, old_password FROM connections WHERE ip = ? AND port = ?",
+                               (ip, port)).fetchone()
+            if row is None:
+                return
+            current = self._dec_text(row[0], _conn_aad("password", ip, port))
+            old = row[1]
+            if current and current != password:
+                old = self._enc(current, _conn_aad("old_password", ip, port))
+            conn.execute(
+                "UPDATE connections SET password = ?, old_password = ?, send_salt = ? "
+                "WHERE ip = ? AND port = ?", (new, old, os.urandom(16), ip, port))
+
+    def forget_old_password(self, ip: str, port: int) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE connections SET old_password = NULL WHERE ip = ? AND port = ?", (ip, port))
 
     def delete_connection(self, ip: str, port: int) -> None:
         with self._connect() as conn:
@@ -143,11 +257,16 @@ class ChatStore:
 
     # Messages
     def save_message(self, msg: Message) -> int:
+        text = self._enc(msg.text, _msg_aad("message", msg.timestamp, msg.ip, msg.port, msg.direction))
+        payload = None
+        if msg.payload is not None:
+            payload = self._enc(
+                msg.payload, _msg_aad("payload", msg.timestamp, msg.ip, msg.port, msg.direction))
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO messages (timestamp, ip, port, message, delivery_status, direction) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (msg.timestamp, msg.ip, msg.port, msg.text, msg.status, msg.direction),
+                "INSERT INTO messages (timestamp, ip, port, message, delivery_status, direction, payload) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (msg.timestamp, msg.ip, msg.port, text, msg.status, msg.direction, payload),
             )
             return int(cur.lastrowid)
 
@@ -159,11 +278,54 @@ class ChatStore:
                 f"SELECT {_MSG_COLS} FROM messages {where} ORDER BY timestamp DESC, id DESC LIMIT ?",
                 (*args, limit),
             ).fetchall()
-        return [_to_message(r) for r in reversed(rows)]
+        return [self._to_message(r) for r in reversed(rows)]
+
+    def undecrypted_messages(self, ip: str) -> list[Message]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT {_MSG_COLS} FROM messages WHERE ip = ? AND delivery_status = 'undecrypted' "
+                "ORDER BY timestamp, id", (ip,)).fetchall()
+        return [self._to_message(r) for r in rows]
+
+    def resolve_message(self, msg_id: int, text: str, port: int) -> None:
+        """Store the decrypted text of an undecrypted message that came from `port`."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT timestamp, ip, direction FROM messages WHERE id = ?",
+                               (msg_id,)).fetchone()
+            if row is None:
+                return
+            ts, ip, direction = row
+            conn.execute(
+                "UPDATE messages SET port = ?, message = ?, delivery_status = 'success', payload = NULL "
+                "WHERE id = ?",
+                (port, self._enc(text, _msg_aad("message", ts, ip, port, direction)), msg_id))
 
     def delete_messages_for_ip(self, ip: str) -> int:
         with self._connect() as conn:
             return conn.execute("DELETE FROM messages WHERE ip = ?", (ip,)).rowcount
+
+    # Seen ids (replay protection)
+    def is_seen(self, msg_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM seen_ids WHERE id = ?", (msg_id,)).fetchone() is not None
+
+    def add_seen(self, msg_id: str, at: str) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO seen_ids (id, at) VALUES (?, ?)", (msg_id, at))
+
+    def prune_seen(self, before: str) -> int:
+        with self._connect() as conn:
+            return conn.execute("DELETE FROM seen_ids WHERE at < ?", (before,)).rowcount
+
+    def reset_encrypted_data(self) -> None:
+        """Forgotten lock password: drop everything the data key protected."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM messages")
+            conn.execute("DELETE FROM seen_ids")
+            conn.execute("UPDATE connections SET nickname = NULL, password = NULL, "
+                         "old_password = NULL, send_salt = NULL")
+            conn.execute("DELETE FROM settings WHERE key = ?", (DB_KEY_SETTING,))
+        self.vault = None
 
     # Settings
     def get_setting(self, key: str, default: str | None = None) -> str | None:

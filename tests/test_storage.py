@@ -2,12 +2,23 @@ import sqlite3
 
 import pytest
 
-from chatter import config, storage
-from chatter.storage import ChatStore, Message
+from chatter import config
+from chatter.storage import V1_NOTE_SETTING, Message, set_aside_v1
+from chatter.vault import DB_KEY_SETTING
 
 
 def msg(ip, port, text, ts, direction="in"):
     return Message(timestamp=ts, ip=ip, port=port, text=text, direction=direction)
+
+
+def raw(store, sql, *args):
+    conn = sqlite3.connect(store.db_path)
+    try:
+        rows = conn.execute(sql, args).fetchall()
+        conn.commit()
+        return rows
+    finally:
+        conn.close()
 
 
 def test_save_and_list_connections(store):
@@ -68,80 +79,10 @@ def test_settings_roundtrip(store):
     assert store.get_setting("x") == "2"
 
 
-def make_v110_db(path):
-    conn = sqlite3.connect(path)
-    conn.execute("""
-    CREATE TABLE connections (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ip TEXT,
-        port INTEGER,
-        color TEXT,
-        UNIQUE(ip, port)
-    )""")
-    conn.execute("""
-    CREATE TABLE messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        timestamp TEXT,
-        ip TEXT,
-        port INTEGER,
-        message TEXT,
-        delivery_status TEXT DEFAULT 'success'
-    )""")
-    conn.execute("INSERT INTO connections (ip, port, color) VALUES ('10.0.0.1', 6443, 'red')")
-    insert = "INSERT INTO messages (timestamp, ip, port, message) VALUES "
-    conn.execute(insert + "('t1', '10.0.0.1', 6443, 'sent')")
-    conn.execute(insert + "('t2', '10.0.0.1', 51000, 'got')")
-    conn.commit()
-    conn.close()
-
-
-def test_migrates_v110_database(tmp_path):
-    path = tmp_path / "old.db"
-    make_v110_db(path)
-    store = ChatStore(path)
-    store.init_schema()
-    by_port = {m.port: m for m in store.messages()}
-    assert by_port[6443].direction == "out"
-    assert by_port[51000].direction == "in"
-    store.init_schema()  # idempotent
-    assert {m.port: m.direction for m in store.messages()} == {6443: "out", 51000: "in"}
-
-
 def test_db_path_independent_of_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert config.DB_PATH.is_absolute()
     assert config.DB_PATH.parent == config.APP_DIR
-
-
-class _BackfillFails(sqlite3.Connection):
-    def execute(self, sql, *args):
-        if sql.lstrip().startswith("UPDATE messages SET direction"):
-            raise sqlite3.OperationalError("disk I/O error")
-        return super().execute(sql, *args)
-
-
-def test_failed_backfill_rolls_back_the_new_column(tmp_path, monkeypatch):
-    path = tmp_path / "old.db"
-    make_v110_db(path)
-    rows_before = sqlite3.connect(path).execute(
-        "SELECT id, timestamp, ip, port, message, delivery_status FROM messages ORDER BY id").fetchall()
-    real_connect = sqlite3.connect
-    with monkeypatch.context() as patch:
-        patch.setattr(storage.sqlite3, "connect", lambda p: real_connect(p, factory=_BackfillFails))
-        with pytest.raises(sqlite3.OperationalError):
-            ChatStore(path).init_schema()
-    check = sqlite3.connect(path)
-    assert "direction" not in [r[1] for r in check.execute("PRAGMA table_info(messages)")]
-    check.close()
-
-    store = ChatStore(path)
-    store.init_schema()
-    assert {m.port: m.direction for m in store.messages()} == {6443: "out", 51000: "in"}
-    check = sqlite3.connect(path)
-    rows_after = check.execute(
-        "SELECT id, timestamp, ip, port, message, delivery_status FROM messages ORDER BY id").fetchall()
-    check.close()
-    assert rows_after == rows_before
 
 
 def test_nickname_saved_kept_on_recolor_and_renamed(store):
@@ -161,13 +102,155 @@ def test_connection_names_only_nicknamed(store):
     assert store.connection_names() == {"1.1.1.1:1": "Bob"}
 
 
-def test_migrates_v14_connections_table_to_add_nickname(tmp_path):
-    path = tmp_path / "v14.db"
-    make_v110_db(path)  # its connections table has no nickname column either
-    store = ChatStore(path)
-    store.init_schema()
-    store.init_schema()  # idempotent
+def test_sensitive_columns_encrypted_on_disk(store):
+    store.save_connection("1.2.3.4", 6443, "#FF7B72", "Bob")
+    store.set_password("1.2.3.4", 6443, "hunter2-hunter2")
+    store.save_message(msg("1.2.3.4", 6443, "secret text", "2026-01-01 00:00:01"))
+    [(nickname, password)] = raw(store, "SELECT nickname, password FROM connections")
+    assert nickname.startswith("e1:") and password.startswith("e1:")
+    [(message, ip, ts)] = raw(store, "SELECT message, ip, timestamp FROM messages")
+    assert message.startswith("e1:")
+    assert (ip, ts) == ("1.2.3.4", "2026-01-01 00:00:01")
+
+
+def test_row_binding(store):
+    store.save_connection("1.1.1.1", 1, "#FF7B72", "Alice")
+    store.save_connection("2.2.2.2", 2, "#56D364", "Bob")
+    [(alice,)] = raw(store, "SELECT nickname FROM connections WHERE ip = '1.1.1.1'")
+    raw(store, "UPDATE connections SET nickname = ? WHERE ip = '2.2.2.2'", alice)
+    assert store.connection_names() == {"1.1.1.1:1": "Alice"}
+    assert [c.nickname for c in store.connections()] == ["Alice", ""]
+
+
+def test_locked_store_reads_blank_and_refuses_writes(store):
+    store.save_connection("1.2.3.4", 6443, "#FF7B72", "Bob")
+    store.set_password("1.2.3.4", 6443, "hunter2-hunter2")
+    store.save_message(msg("1.2.3.4", 6443, "secret", "2026-01-01 00:00:01"))
+    store.vault = None
     [conn] = store.connections()
-    assert (conn.key, conn.nickname) == ("10.0.0.1:6443", "")
-    store.set_nickname("10.0.0.1", 6443, "Old Friend")
-    assert store.connection_names() == {"10.0.0.1:6443": "Old Friend"}
+    assert (conn.nickname, conn.password) == ("", "")
+    assert conn.password_unreadable and not conn.encrypted
+    assert [m.text for m in store.messages()] == ["[unreadable]"]
+    with pytest.raises(RuntimeError, match="database is locked"):
+        store.save_message(msg("1.2.3.4", 6443, "x", "2026-01-01 00:00:02"))
+    with pytest.raises(RuntimeError, match="database is locked"):
+        store.set_nickname("1.2.3.4", 6443, "Zed")
+    with pytest.raises(RuntimeError, match="database is locked"):
+        store.set_password("1.2.3.4", 6443, "another-password")
+    store.save_connection("1.2.3.4", 6443, "#000000")  # nothing encrypted: allowed
+
+
+def test_set_password_moves_current_to_old_and_new_salt(store):
+    store.save_connection("1.2.3.4", 6443, "#FF7B72")
+    [c] = store.connections()
+    assert (c.password, c.old_password, c.send_salt, c.encrypted) == ("", "", b"", False)
+    store.set_password("1.2.3.4", 6443, "first-password-1")
+    [c1] = store.connections()
+    assert (c1.password, c1.old_password, len(c1.send_salt), c1.encrypted) == (
+        "first-password-1", "", 16, True)
+    store.set_password("1.2.3.4", 6443, "second-password-2")
+    [c2] = store.connections()
+    assert (c2.password, c2.old_password) == ("second-password-2", "first-password-1")
+    assert c2.send_salt != c1.send_salt
+    store.forget_old_password("1.2.3.4", 6443)
+    assert store.connections()[0].old_password == ""
+    store.set_password("1.2.3.4", 6443, "second-password-2")
+    assert store.connections()[0].old_password == ""
+    store.set_password("1.2.3.4", 6443, "")
+    [c3] = store.connections()
+    assert (c3.password, c3.old_password, c3.send_salt) == ("", "", b"")
+
+
+def test_unreadable_password_flag(store):
+    store.save_connection("1.2.3.4", 6443, "#FF7B72")
+    store.set_password("1.2.3.4", 6443, "first-password-1")
+    raw(store, "UPDATE connections SET password = 'e1:AAAA'")
+    [c] = store.connections()
+    assert c.password == "" and c.password_unreadable and c.encrypted is False
+
+
+def test_undecrypted_roundtrip_and_resolve(store):
+    data = bytes(range(40))
+    mid = store.save_message(Message("2026-01-01 00:00:01", "9.9.9.9", 5555, "", "in", "undecrypted",
+                                     payload=data))
+    store.save_message(msg("9.9.9.9", 5555, "normal", "2026-01-01 00:00:02"))
+    [m] = store.undecrypted_messages("9.9.9.9")
+    assert (m.id, m.payload, m.status) == (mid, data, "undecrypted")
+    assert store.undecrypted_messages("1.1.1.1") == []
+    store.resolve_message(mid, "now readable", 6000)
+    assert store.undecrypted_messages("9.9.9.9") == []
+    resolved = store.messages("9.9.9.9")[0]
+    assert (resolved.text, resolved.port, resolved.status, resolved.payload) == (
+        "now readable", 6000, "success", None)
+    assert raw(store, "SELECT payload FROM messages WHERE id = ?", mid) == [(None,)]
+
+
+def test_seen_ids_and_prune(store):
+    assert not store.is_seen("a")
+    store.add_seen("a", "2026-01-01 00:00:00")
+    store.add_seen("a", "2026-01-01 00:00:00")  # duplicate is harmless
+    store.add_seen("b", "2026-02-01 00:00:00")
+    assert store.is_seen("a") and store.is_seen("b")
+    assert store.prune_seen("2026-01-15 00:00:00") == 1
+    assert not store.is_seen("a") and store.is_seen("b")
+
+
+def test_reset_encrypted_data(store):
+    store.save_connection("1.2.3.4", 6443, "#FF7B72", "Bob")
+    store.set_password("1.2.3.4", 6443, "first-password-1")
+    store.save_message(msg("1.2.3.4", 6443, "secret", "2026-01-01 00:00:01"))
+    store.add_seen("a", "2026-01-01 00:00:00")
+    store.set_setting("theme", "dark")
+    store.reset_encrypted_data()
+    assert store.vault is None
+    assert store.messages() == [] and not store.is_seen("a")
+    assert store.get_setting(DB_KEY_SETTING) is None
+    assert store.get_setting("theme") == "dark"
+    [c] = store.connections()
+    assert (c.key, c.color, c.nickname, c.password, c.old_password, c.send_salt) == (
+        "1.2.3.4:6443", "#FF7B72", "", "", "", b"")
+    assert not c.password_unreadable
+
+
+def make_v1_db(path, lock_hash=True, with_data=True):
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE connections (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT, port INTEGER, "
+                 "color TEXT, nickname TEXT, UNIQUE(ip, port))")
+    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, ip TEXT, "
+                 "port INTEGER, message TEXT, delivery_status TEXT DEFAULT 'success', "
+                 "direction TEXT NOT NULL DEFAULT 'in')")
+    conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+    if lock_hash:
+        conn.execute("INSERT INTO settings VALUES ('lock_password_hash', 'x')")
+    if with_data:
+        conn.execute("INSERT INTO messages (timestamp, ip, port, message) VALUES ('t', '10.0.0.1', 1, 'hi')")
+    conn.commit()
+    conn.close()
+
+
+def test_set_aside_v1(tmp_path):
+    db = tmp_path / "chat_app.db"
+    make_v1_db(db)
+    moved = set_aside_v1(db)
+    assert moved == tmp_path / "chat_app-v1-unencrypted.db"
+    assert moved.exists() and not db.exists()
+    assert set_aside_v1(db) is None  # nothing there now
+    make_v1_db(db)
+    assert set_aside_v1(db) == tmp_path / "chat_app-v1-unencrypted-2.db"
+    make_v1_db(db)
+    assert set_aside_v1(db) == tmp_path / "chat_app-v1-unencrypted-3.db"
+    assert V1_NOTE_SETTING == "v1_backup"
+
+
+def test_set_aside_v1_leaves_other_databases(tmp_path):
+    db = tmp_path / "chat_app.db"
+    make_v1_db(db, lock_hash=False)  # v1 without a lock password: nothing to hide
+    assert set_aside_v1(db) is None
+    db.unlink()
+    make_v1_db(db, with_data=False)  # lock hash but no data
+    assert set_aside_v1(db) is None
+    db.unlink()
+    make_v1_db(db)
+    sqlite3.connect(db).execute("INSERT INTO settings VALUES ('db_key', 'k')").connection.commit()
+    assert set_aside_v1(db) is None  # already v2
+    assert db.exists()
