@@ -2,6 +2,7 @@
 
 It hides the UI only; it does not encrypt chat history (decision D1).
 """
+import math
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
@@ -14,6 +15,25 @@ ERROR_FG = "#e74c3c"
 INCORRECT = "Incorrect password."
 CURRENT_WRONG = "Current password is incorrect."
 ACTIVITY_SEQUENCES = ("<KeyPress>", "<Motion>", "<ButtonPress>", "<MouseWheel>")
+ENTER_SEQUENCES = ("<Return>", "<KP_Enter>")
+MAX_IDLE_MINUTES = 1440
+
+
+def parse_idle_ms(raw: object) -> int:
+    """Idle delay in ms; 0 = off. Corrupt or out-of-range values (not a finite
+    number in 0..1440 minutes, or rounding to 0 ms unless exactly 0) fall back
+    to the default."""
+    default = int(auth.DEFAULT_IDLE_MINUTES * 60_000)
+    try:
+        minutes = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(minutes) or not 0 <= minutes <= MAX_IDLE_MINUTES:
+        return default
+    if minutes == 0:
+        return 0
+    ms = int(minutes * 60_000)
+    return ms if ms >= 1 else default
 
 
 class LockScreen:
@@ -28,7 +48,10 @@ class LockScreen:
         self._idle_job: str | None = None
         self._backoff_job: str | None = None
         self._bindings: list[tuple[str, str]] = []
+        self._cell_opts = self._read_cell() or {"row": 0, "column": 0}
+        self._keys_tag = f"LockScreenKeys{id(self)}"
         self._build()
+        self._load_idle()
         for seq in ACTIVITY_SEQUENCES:
             funcid = root.bind_all(seq, self._on_activity, add="+")
             self._bindings.append((seq, funcid))
@@ -40,6 +63,7 @@ class LockScreen:
 
     def start(self) -> None:
         """Show the create view if no password is stored, else lock."""
+        self._load_idle()
         self._enter_locked()
 
     def lock(self) -> None:
@@ -78,7 +102,9 @@ class LockScreen:
         return None
 
     def set_idle_minutes(self, minutes: float) -> None:
-        self._store.set_setting(auth.IDLE_KEY, f"{minutes:g}")
+        text = f"{minutes:g}"
+        self._store.set_setting(auth.IDLE_KEY, text)
+        self._idle_delay = parse_idle_ms(text)
         self._restart_idle()
 
     def stop(self) -> None:
@@ -88,6 +114,8 @@ class LockScreen:
         for seq, funcid in self._bindings:
             self._unbind_all(seq, funcid)
         self._bindings.clear()
+        for seq in ENTER_SEQUENCES:
+            self._root.bind_class(self._keys_tag, seq, "")
         if self._frame.winfo_exists():
             self._frame.destroy()
 
@@ -95,14 +123,19 @@ class LockScreen:
     def _enter_locked(self) -> None:
         if self._locked:
             return
+        # Fail closed: hide the content before anything that can raise.
+        self._remember_cell()
+        self._content.grid_remove()
         self._locked = True
         self._cancel_idle()
-        creating = not self._store.get_setting(auth.PASSWORD_KEY)
+        try:
+            creating = not self._store.get_setting(auth.PASSWORD_KEY)
+        except Exception:
+            creating = False
         self._error.configure(text="")
         self._create_error.configure(text="")
         self._show_view(creating)
-        self._content.grid_remove()
-        self._frame.grid(**self._cell())
+        self._frame.grid(sticky="nsew", **self._cell_opts)
         self._frame.tkraise()
         (self._create_entries[0] if creating else self._entry).focus_set()
         if self._on_lock:
@@ -142,17 +175,14 @@ class LockScreen:
             self._set_enabled(True)
 
     # ---- idle timer -------------------------------------------------
-    def _idle_ms(self) -> int:
+    def _load_idle(self) -> None:
+        """Read the setting once; the activity path must not touch the DB."""
         raw = self._store.get_setting(auth.IDLE_KEY, str(auth.DEFAULT_IDLE_MINUTES))
-        try:
-            minutes = float(raw)
-        except (TypeError, ValueError):
-            minutes = float(auth.DEFAULT_IDLE_MINUTES)
-        return int(minutes * 60_000) if minutes > 0 else 0
+        self._idle_delay = parse_idle_ms(raw)
 
     def _restart_idle(self) -> None:
         self._cancel_idle()
-        ms = self._idle_ms()
+        ms = self._idle_delay
         if ms and not self._locked:
             self._idle_job = self._root.after(ms, self._on_idle)
 
@@ -177,10 +207,15 @@ class LockScreen:
         self._root.deletecommand(funcid)
 
     # ---- views ------------------------------------------------------
-    def _cell(self) -> dict:
+    def _read_cell(self) -> dict:
         info = self._content.grid_info()
-        return {"row": info.get("row", 0), "column": info.get("column", 0),
-                "sticky": "nsew"}
+        keys = ("row", "column", "rowspan", "columnspan")
+        return {k: int(info[k]) for k in keys if k in info}
+
+    def _remember_cell(self) -> None:
+        cell = self._read_cell()  # empty once content has been grid_remove()d
+        if cell:
+            self._cell_opts = cell
 
     def _build(self) -> None:
         self._frame = ttk.Frame(self._content.master)
@@ -192,6 +227,23 @@ class LockScreen:
         self._build_lock_view()
         self._build_create_view()
         self._frame.grid_remove()
+        self._tag_widgets(self._frame)
+        for seq in ENTER_SEQUENCES:
+            self._root.bind_class(self._keys_tag, seq, self._on_enter_key)
+
+    def _tag_widgets(self, widget: tk.Misc) -> None:
+        """Every widget in the lock frame handles Return/KP_Enter itself, so
+        nothing propagates to window-level handlers that act on hidden content."""
+        tags = list(widget.bindtags())
+        tags.insert(1, self._keys_tag)
+        widget.bindtags(tuple(tags))
+        for child in widget.winfo_children():
+            self._tag_widgets(child)
+
+    def _on_enter_key(self, _event: tk.Event | None = None) -> str:
+        if self._create_view.winfo_manager():
+            return self._submit_create()
+        return self._submit_unlock()
 
     def _title(self, parent: ttk.Frame, text: str) -> None:
         ttk.Label(parent, text=APP_TITLE, font=("Helvetica", 16, "bold")).pack(pady=(0, 6))
@@ -202,7 +254,6 @@ class LockScreen:
         self._title(v, "Locked")
         self._entry = ttk.Entry(v, show="•", width=28)
         self._entry.pack(pady=4)
-        self._entry.bind("<Return>", self._submit_unlock)
         self._unlock_btn = ttk.Button(v, text="Unlock", command=self._submit_unlock)
         self._unlock_btn.pack(pady=6)
         self._error = tk.Label(v, text="", fg=ERROR_FG, bg=LOG_BG, font=HINT_FONT)
@@ -217,7 +268,6 @@ class LockScreen:
         for _ in range(2):
             e = ttk.Entry(v, show="•", width=28)
             e.pack(pady=4)
-            e.bind("<Return>", self._submit_create)
             self._create_entries.append(e)
         ttk.Button(v, text="Set Password", command=self._submit_create).pack(pady=6)
         self._create_error = tk.Label(v, text="", fg=ERROR_FG, bg=LOG_BG, font=HINT_FONT)
@@ -230,6 +280,8 @@ class LockScreen:
         shown.grid(row=1, column=0)
 
     def _submit_unlock(self, _event: tk.Event | None = None) -> str:
+        if self._backoff_job is not None:
+            return "break"
         self.try_unlock(self._entry.get())
         return "break"
 

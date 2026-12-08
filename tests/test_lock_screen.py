@@ -4,7 +4,7 @@ import tkinter as tk
 import pytest
 
 from chatter.auth import IDLE_KEY, PASSWORD_KEY, hash_password
-from chatter.lock_screen import LockScreen
+from chatter.lock_screen import LockScreen, parse_idle_ms
 
 PW = "correct horse"
 
@@ -76,6 +76,7 @@ def locked(parts, tk_root):
 
 
 @pytest.mark.focus
+@pytest.mark.focus
 def test_lock_hides_content_and_focuses_entry(tk_root, parts):
     lock, content, _ = locked(parts, tk_root)
     lock.try_unlock(PW)
@@ -124,6 +125,7 @@ def test_content_state_preserved(tk_root, parts):
     assert text.get("1.0", "end-1c") == "draft"
 
 
+@pytest.mark.focus
 @pytest.mark.focus
 def test_return_unlocks_without_reaching_window_binding(tk_root, parts):
     seen = []
@@ -182,3 +184,131 @@ def test_stop_unbinds_and_cancels(tk_root, parts):
     lock.stop()
     assert not tk_root.bind_all("<KeyPress>")
     assert lock._idle_job is None
+
+
+def _root_enter_recorder(tk_root):
+    seen = []
+    tk_root.bind("<Return>", lambda e: seen.append("r"))
+    tk_root.bind("<KP_Enter>", lambda e: seen.append("kp"))
+    return seen
+
+
+def test_all_lock_widgets_carry_enter_tag(tk_root, parts):
+    lock, _, _ = locked(parts, tk_root)
+    widgets = [lock._entry, lock._unlock_btn, lock._error, lock._lock_view,
+               lock._frame, *lock._create_entries]
+    for w in widgets:
+        assert lock._keys_tag in w.bindtags()
+    for seq in ("<Return>", "<KP_Enter>"):
+        assert tk_root.bind_class(lock._keys_tag, seq)
+
+
+def test_enter_handler_submits_and_breaks(tk_root, parts):
+    lock, _, _ = locked(parts, tk_root)
+    lock._entry.insert(0, PW)
+    assert lock._on_enter_key() == "break"
+    assert not lock.is_locked
+
+
+def test_enter_handler_in_create_view(tk_root, parts):
+    lock, _, _ = parts[0], 0, 0
+    lock.start()
+    for e in lock._create_entries:
+        e.insert(0, PW)
+    assert lock._on_enter_key() == "break"
+    assert not lock.is_locked
+
+
+@pytest.mark.focus
+def test_keypad_enter_unlocks_without_reaching_root(tk_root, parts):
+    seen = _root_enter_recorder(tk_root)
+    lock, _, _ = locked(parts, tk_root)
+    tk_root.deiconify()
+    lock._entry.focus_force()
+    tk_root.update()
+    lock._entry.insert(0, PW)
+    lock._entry.event_generate("<KP_Enter>")
+    tk_root.update()
+    assert not lock.is_locked
+    assert seen == []
+    tk_root.unbind("<KP_Enter>")
+
+
+@pytest.mark.focus
+def test_return_on_unlock_button_does_not_reach_root(tk_root, parts):
+    seen = _root_enter_recorder(tk_root)
+    lock, _, _ = locked(parts, tk_root)
+    tk_root.deiconify()
+    lock._unlock_btn.focus_force()
+    tk_root.update()
+    lock._unlock_btn.event_generate("<Return>")
+    tk_root.update()
+    assert seen == []
+    tk_root.unbind("<KP_Enter>")
+
+
+def test_lock_fails_closed_when_store_raises(tk_root, parts, monkeypatch):
+    lock, content, _ = locked(parts, tk_root)
+    lock.try_unlock(PW)
+
+    def boom(*a, **k):
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(parts[3], "get_setting", boom)
+    lock.lock()
+    tk_root.update()
+    assert not content.winfo_ismapped()
+    assert lock.is_locked
+
+
+def test_submit_during_backoff_does_not_escalate(tk_root, parts):
+    lock, _, _ = locked(parts, tk_root)
+    lock.try_unlock("nope")
+    assert lock._failures == 1
+    assert lock._submit_unlock() == "break"
+    assert lock._on_enter_key() == "break"
+    assert lock._failures == 1
+
+
+def test_lock_frame_uses_content_cell(tk_root, store):
+    content = tk.Frame(tk_root)
+    content.grid(row=1, column=2, rowspan=2, columnspan=3)
+    lock = LockScreen(tk_root, content, store)
+    try:
+        store.set_setting(PASSWORD_KEY, hash_password(PW))
+        lock.start()
+        info = lock._frame.grid_info()
+        assert (int(info["row"]), int(info["column"])) == (1, 2)
+        assert (int(info["rowspan"]), int(info["columnspan"])) == (2, 3)
+        lock.try_unlock(PW)
+        assert (int(content.grid_info()["row"]), int(content.grid_info()["column"])) == (1, 2)
+    finally:
+        lock.stop()
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("abc", 300_000), ("-5", 300_000), ("nan", 300_000), ("inf", 300_000),
+    ("1e999", 300_000), ("1e-9", 300_000), ("5000", 300_000), (None, 300_000),
+    ("0", 0), ("2", 120_000),
+])
+def test_parse_idle_ms(raw, expected):
+    assert parse_idle_ms(raw) == expected
+
+
+def test_corrupt_idle_setting_does_not_raise(tk_root, parts):
+    lock, _, _ = locked(parts, tk_root)
+    parts[3].set_setting(IDLE_KEY, "1e999")
+    lock.start()
+    assert lock.try_unlock(PW) is True
+
+
+def test_activity_does_not_query_store(tk_root, parts, monkeypatch):
+    lock, _, _ = locked(parts, tk_root)
+    lock.try_unlock(PW)
+    calls = []
+    real = parts[3].get_setting
+    monkeypatch.setattr(parts[3], "get_setting",
+                        lambda *a, **k: calls.append(a) or real(*a, **k))
+    for _ in range(5):
+        lock._on_activity(None)
+    assert calls == []
