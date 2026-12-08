@@ -3,10 +3,34 @@ Python Chat Client so everything not going through big data collection server.
 
 ![PyChatter chat window with a sample conversation](docs/images/chat-window.png)
 
-*Sample conversation, made-up names and addresses. Each connection shows its nickname in its own color;
-your own messages are bold and start with →. One connection has no password yet, so its row is red and the
-badge next to Lock reads "Some chats NOT encrypted". Hovering a name in the log shows when the message was
-sent and from which IP.*
+*Sample conversation, made-up names and addresses. Each connection shows its nickname in its own color,
+after a green lock (encrypted) or a biohazard sign; your own messages are bold and start with →. One
+connection has no password yet, so its row flashes red and the badge next to Lock reads "Some chats NOT
+encrypted". "Server on :6443" shows your server is listening. Hovering a name in the log shows when the
+message was sent and from which IP.*
+
+## Working now
+
+- Chat between two copies of PyChatter, each sending straight to the other (Direct): works as-is on a
+  local network; across the internet the receiving side needs a port forward (see Connecting to someone).
+- End-to-end encryption with a password per connection; messages are stored encrypted, and the lock
+  screen (password, idle lock, Ctrl+L) protects the window.
+- A lock or biohazard icon on every connection, plus the badge next to Lock.
+- The server starts by itself when you unlock (saved port, default 6443); **Settings > Server…** and
+  **Settings > Add Connection…** replace the old bottom row.
+- A draggable divider between the Connections list and the chat; the width is remembered.
+- Themes, font sizes, search, rename, colors, and the Help dialogs (How to Connect, Windows Firewall).
+- Checked by the automated test suite and on Windows 11.
+
+## What's next
+
+1. **Send files** to a connection, in pieces, encrypted like messages (over Direct connections first).
+2. **Relay mode** (last): per connection, choose Direct or Relay. A Relay connection goes through a small
+   Cloudflare relay you host, so neither side needs a port forward, messages arrive in real time and wait
+   while the other person is offline. Encrypted end to end; the relay only sees scrambled data. Comes
+   with a diagram and setup instructions. Files can then also go through the relay.
+3. Small fixes: the header can lose a few pixels at 200% display scaling and the minimum window width;
+   Lock Settings… and the Help dialogs still open from the lock screen.
 
 ## etc
 
@@ -113,12 +137,20 @@ destroys the history without revealing it.
 - **Add Connection…** (see Connections) and **Server…** (port, start/stop; the port is saved when you
   start the server on it). Locking leaves the server running; a **Forgot password?** reset stops it until
   the next unlock.
+
+  ![Server dialog](docs/images/server-dialog.png)
+  ![Add Connection dialog](docs/images/add-connection-dialog.png)
 - **Lock Settings…** (see Lock screen).
 - **Theme**: four dark (Darkly, the default, Superhero, Cyborg, Solar) and four light themes (Flatly,
   Litera, Cosmo, Yeti). Connection colors are darkened on light themes so they stay readable (WCAG AA).
 - **Log Font Size** and **Connections Font Size** (8-20).
 
 Your choices are saved in `chat_app.db` as soon as you pick them.
+
+## Changes in 2.3.1
+
+- README: "Working now" and "What's next" sections; new screenshots of the window and of the Server and
+  Add Connection dialogs.
 
 ## Changes in 2.3.0
 
@@ -237,9 +269,3 @@ Check or remove the rule later:
 netsh advfirewall firewall show rule name="PyChatter 6443 from 192.168.1.100"
 netsh advfirewall firewall delete rule name="PyChatter 6443 from 192.168.1.100"
 ```
-
-## Todo
-
-- send files
-
-  

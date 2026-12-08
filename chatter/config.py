@@ -6,7 +6,7 @@ APP_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = APP_DIR / "chat_app.db"
 SOUND_DIR = APP_DIR
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 APP_NAME = "Chat Application"
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
 
