@@ -7,6 +7,12 @@ import ttkbootstrap as tb
 from chatter.storage import ChatStore
 
 
+@pytest.fixture(autouse=True)
+def fast_kdf(monkeypatch):
+    """Cheap scrypt cost so key derivation is fast in tests."""
+    monkeypatch.setattr("chatter.crypto.KDF_N", 2**10)
+
+
 @pytest.fixture
 def store(tmp_path):
     s = ChatStore(tmp_path / "chat.db")

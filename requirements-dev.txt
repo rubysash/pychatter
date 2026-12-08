@@ -3,4 +3,3 @@ pytest
 ruff
 numpy==2.2.1
 colorama==0.4.6
-cryptography

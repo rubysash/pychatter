@@ -1,3 +1,4 @@
 pillow==11.1.0
 pygame==2.6.1
 ttkbootstrap==1.10.1
+cryptography==51.0.1
