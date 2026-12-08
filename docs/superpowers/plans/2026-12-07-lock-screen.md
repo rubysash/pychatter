@@ -89,7 +89,7 @@
 - Views: the lock frame is centered in `root` at the same grid cell as `content`. It holds the title text (`APP_TITLE`), "Locked", a password entry (`show="•"`), an Unlock button and an error label. The create view has two entries and "Set Password". Return in an entry submits and returns `"break"`.
 - Idle: `root.bind_all` on `<KeyPress>`, `<Motion>`, `<ButtonPress>` and `<MouseWheel>` with `add="+"` resets an `after()` timer; when it fires it calls `lock()`. No timer runs while locked or when idle is 0.
 
-- [ ] **Step 1: Write the failing tests** (`tk_root`, `store`, plus a `content` frame gridded in `tk_root` that holds a `tk.Text`):
+- [x] **Step 1: Write the failing tests** (`tk_root`, `store`, plus a `content` frame gridded in `tk_root` that holds a `tk.Text`):
   - `test_start_without_password_shows_create_view`: content isn't mapped and the create entries exist.
   - `test_create_password_unlocks_and_stores_hash`: returns None, `store.get_setting(PASSWORD_KEY)` starts with `"scrypt$"` and the content is mapped.
   - `test_create_password_errors_returned`: a short password gives the exact error text and stays locked.
@@ -102,10 +102,12 @@
   - `test_idle_locks`: `set_idle_minutes(0.002)` (120 ms), pump `update()` for up to 1 s, and `is_locked` becomes True.
   - `test_idle_zero_never_locks`: `set_idle_minutes(0)`, pump 300 ms, still unlocked.
   - `test_change_password`: the wrong current password gives the exact error; the right one gives None, and the new password unlocks while the old one doesn't.
-- [ ] **Step 2: Run.** Expected: FAIL (module missing).
-- [ ] **Step 3: Implement `LockScreen`.**
-- [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `feat: LockScreen controller with idle lock and back-off`
+- [x] **Step 2: Run.** Expected: FAIL (module missing).
+- [x] **Step 3: Implement `LockScreen`.**
+- [x] **Step 4: Run.** Expected: PASS.
+- [x] **Step 5: Commit** `feat: LockScreen controller with idle lock and back-off`
+
+> **Done:** `4d5f92e`, `ff836e1`, `6fd667b`. 128 tests passing (10 focus tests opt-in). Review hardened privacy: keypad Enter and Return on any lock-screen widget can't reach the app's Enter-to-Send; locking fails closed if storage errors (also at startup); Enter during a retry delay doesn't make the delay longer; corrupt idle settings fall back to 5 minutes; the idle delay is cached, so mouse moves don't hit the DB. `stop()` per L-R1. Test windows now open off-screen, and focus-grabbing tests need `PYCHATTER_FOCUS_TESTS=1` (commit `57f9b9a`).
 
 ### Task 3: Wire into `ChatApp`, settings dialog and docs
 
