@@ -164,15 +164,40 @@ def test_unexpected_lookup_error_is_contained():
     assert r.cached("bad.example") == frozenset()
 
 
-def test_remember_sets_a_fresh_answer():
+def test_remember_with_no_answer_stores_it_but_stays_stale():
     clock = FakeClock()
-    lookup = FakeLookup({})
+    lookup = FakeLookup({"carl.example.net": {"1.1.1.1", "2001:db8::5"}})
     r = Resolver(lookup=lookup, clock=clock)
-    r.remember("carl.example.net", {"1.1.1.1"})
-    assert r.cached("carl.example.net") == {"1.1.1.1"}
-    assert not r.is_stale("carl.example.net")
+    r.remember("carl.example.net", {"2001:db8::5"})
+    assert r.cached("carl.example.net") == {"2001:db8::5"}
+    assert r.is_stale("carl.example.net")  # the next unmatched sender still triggers a real lookup
     r.refresh(["carl.example.net"])
-    assert lookup.calls == []
+    assert lookup.calls == ["carl.example.net"]
+    assert r.cached("carl.example.net") == {"1.1.1.1", "2001:db8::5"}
+
+
+def test_remember_merges_into_a_fresh_answer_without_freshening_it():
+    clock = FakeClock()
+    lookup = FakeLookup({"carl.example.net": {"1.1.1.1", "2001:db8::5"}})
+    r = Resolver(lookup=lookup, clock=clock)
+    r.refresh(["carl.example.net"])
+    clock.t += 500
+    r.remember("carl.example.net", {"2001:db8::5", "3.3.3.3"})
+    assert r.cached("carl.example.net") == {"1.1.1.1", "2001:db8::5", "3.3.3.3"}
+    assert not r.is_stale("carl.example.net")
+    clock.t += 100  # 600 s after the lookup: stale, as if remember() had not run
+    assert r.is_stale("carl.example.net")
+
+
+def test_remember_on_a_stale_answer_leaves_it_stale():
+    clock = FakeClock()
+    lookup = FakeLookup({"carl.example.net": {"1.1.1.1"}})
+    r = Resolver(lookup=lookup, clock=clock)
+    r.refresh(["carl.example.net"])
+    clock.t += 600
+    r.remember("carl.example.net", {"2.2.2.2"})
+    assert r.cached("carl.example.net") == {"2.2.2.2"}
+    assert r.is_stale("carl.example.net")
 
 
 def test_refresh_from_many_threads_looks_up_once():

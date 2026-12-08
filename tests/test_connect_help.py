@@ -89,7 +89,12 @@ def test_copy_disabled_without_ip(make_dialog):
 def test_usable_addresses_keep_ipv4_and_global_ipv6_only():
     found = ["192.168.1.20", "127.0.0.1", "fe80::1", "fd00::1", "::1", "2600::1", "10.0.0.4", "2600::1"]
     assert usable_addresses(found) == ["192.168.1.20", "2600::1", "10.0.0.4"]
-    assert usable_addresses(["fe80::1%12", "junk", "2001:db8::5"]) == ["2001:db8::5"]
+    assert usable_addresses(["fe80::1%12", "junk", "2600:1f18::5"]) == ["2600:1f18::5"]
+
+
+def test_usable_addresses_skip_tunnel_and_documentation_ipv6():
+    found = ["2001:0:53aa:64c:1::1", "2002:c000:204::1", "2001:db8::5", "2600::1"]
+    assert usable_addresses(found) == ["2600::1"]  # not Teredo, 6to4 or documentation
 
 
 def test_local_ips_are_ipv4_or_global_ipv6():

@@ -2,8 +2,10 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from chatter import wire
-from chatter.keyring import KeyRing
+from chatter.keyring import KeyRing, UnknownConnectionError, UnreadablePasswordError
 from chatter.resolver import Resolver
 
 
@@ -78,16 +80,17 @@ def test_old_password_opens_with_used_old():
     assert d.status == "success" and d.used_old and d.conn_key == "10.0.0.1:6000"
 
 
-def test_encode_unreadable_raises_and_unknown_is_plain():
-    import pytest
-
-    from chatter.keyring import UnreadablePasswordError
-
+def test_encode_unreadable_raises_and_unknown_raises():
     ring = KeyRing()
     ring.update([conn("10.0.0.4", 1, "pw", unreadable=True)])
     with pytest.raises(UnreadablePasswordError):
         ring.encode("10.0.0.4:1", "hi")
-    assert ring.encode("8.8.8.8:1", "hi") == (b"hi", None)
+    # A key that isn't in the snapshot is never sent as plain text.
+    with pytest.raises(UnknownConnectionError):
+        ring.encode("8.8.8.8:1", "hi")
+    ring.update([conn("MyPC", 6443, "pw")])
+    with pytest.raises(UnknownConnectionError):
+        ring.encode("mypc:6443", "hi")  # the normalized key is not the saved one
 
 
 def test_update_from_another_thread_is_safe():
@@ -219,6 +222,7 @@ def test_shared_router_ip():
 def test_plain_from_single_hostname_match_names_the_contact():
     ring, _ = resolving_ring({"carl.example.net": {"5.5.5.5"}})
     ring.update([conn("carl.example.net", 7000)])
+    ring.resolver.refresh(["carl.example.net"])  # plain text alone never triggers a lookup
     d = ring.decode("5.5.5.5", b"plain", time.time())
     assert (d.status, d.peer) == ("success", "carl.example.net")
 
@@ -281,9 +285,9 @@ def test_dns_hanging_still_decodes_as_unknown():
     ring.update([conn("carl.example.net", 7000, "carl-pw")])
     try:
         start = time.monotonic()
-        d = ring.decode("2.2.2.2", b"hello", time.time())
+        d = ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time())
         assert time.monotonic() - start < 2
-        assert (d.status, d.text, d.peer) == ("success", "hello", "2.2.2.2")
+        assert (d.status, d.peer) == ("undecrypted", "2.2.2.2")
     finally:
         release.set()
 
@@ -305,15 +309,103 @@ def test_addresses_for_and_note_sent():
     assert ring.addresses_for("carl.example.net:7000") == ["carl.example.net", "1.1.1.1", "2.2.2.2"]
     ring.note_sent("10.0.0.1:5000", ["10.0.0.1"])  # IP contacts have nothing to remember
     assert ring.addresses_for("10.0.0.1:5000") == ["10.0.0.1"]
-    assert ring.addresses_for("[2001:db8::5]:6443") == ["2001:db8::5"]
+    assert ring.addresses_for("[2001:db8::5]:6443") == []  # not a connection
     assert ring.addresses_for("garbage") == []
     d = ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time())
     assert (d.status, d.peer) == ("success", "carl.example.net")
-    assert lookup.calls == []  # note_sent made the entry fresh
+    assert lookup.calls == []  # matched through the IPs note_sent remembered
 
 
 def test_addresses_for_with_refresh():
     ring, lookup = resolving_ring({"carl.example.net": {"2.2.2.2"}})
     ring.update([conn("carl.example.net", 7000, "carl-pw")])
     assert ring.addresses_for("carl.example.net:7000", refresh=True) == ["carl.example.net", "2.2.2.2"]
+    assert lookup.calls == ["carl.example.net"]
+
+
+# --- final review fixes ---
+
+def test_decoded_carries_the_contacts_port():
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 5000, "pw")])
+    assert ring.decode("10.0.0.1", sealed_for("pw"), time.time()).port == 5000
+    assert ring.decode("10.0.0.1", b"plain", time.time()).port is None
+
+
+def test_legacy_rows_use_the_stored_address_and_port():
+    """Rows saved by 2.3.1 and older were never validated: their keys are used as stored."""
+    ring, lookup = resolving_ring({"mypc": {"5.5.5.5"}})
+    ring.update([conn("MyPC", 6443, "pc-pw"), conn("my host", 6443, "host-pw"),
+                 conn("10.0.0.5", 70000, "port-pw"), conn("carl.example.net.", 7000, "carl-pw")])
+    data, mid = ring.encode("MyPC:6443", "sealed")
+    assert wire.is_sealed(data) and mid
+    assert wire.is_sealed(ring.encode("carl.example.net.:7000", "x")[0])
+    now = time.time()
+    d = ring.decode("5.5.5.5", sealed_for("pc-pw"), now)  # looked up by its normalized name
+    assert (d.status, d.conn_key, d.peer, d.port) == ("success", "MyPC:6443", "MyPC", 6443)
+    d = ring.decode("10.0.0.5", sealed_for("port-pw"), now)
+    assert (d.status, d.conn_key, d.peer, d.port) == ("success", "10.0.0.5:70000", "10.0.0.5", 70000)
+    assert "my host" not in lookup.calls  # not a valid name: never looked up
+    assert ring.addresses_for("MyPC:6443") == ["MyPC", "5.5.5.5"]
+    assert ring.addresses_for("my host:6443") == ["my host"]
+    assert ring.addresses_for("10.0.0.5:70000") == ["10.0.0.5"]
+    ring.note_sent("carl.example.net.:7000", ["6.6.6.6"])
+    assert ring.resolver.cached("carl.example.net") == {"6.6.6.6"}
+    d = ring.decode("6.6.6.6", sealed_for("carl-pw"), now)
+    assert (d.status, d.peer, d.port) == ("success", "carl.example.net.", 7000)
+    # The undecrypted retry matches by the address a row is filed under.
+    d = ring.decode("MyPC", sealed_for("pc-pw"), now, refresh=False)
+    assert (d.status, d.peer) == ("success", "MyPC")
+
+
+def test_note_sent_keeps_the_other_family():
+    """A send over IPv6 must not make a reply from the IPv4 address undecryptable."""
+    ring, lookup = resolving_ring({"carl.example.net": {"1.2.3.4", "2001:db8::5"}})
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    ring.resolver.refresh(["carl.example.net"])
+    ring.note_sent("carl.example.net:7000", ["2001:db8::5"])
+    d = ring.decode("1.2.3.4", sealed_for("carl-pw"), time.time())
+    assert (d.status, d.peer) == ("success", "carl.example.net")
+    assert lookup.calls == ["carl.example.net"]
+
+
+def test_ipv6_sender_matched_on_its_64_prefix():
+    """Windows sends from temporary privacy addresses: a contact's /64 matches."""
+    ring, lookup = resolving_ring({"vee.example.net": {"2001:db8:5:6::20"}})
+    ring.update([conn("2001:db8:1:2::10", 6443, "v6-pw"), conn("vee.example.net", 7000, "vee-pw")])
+    ring.resolver.refresh(["vee.example.net"])
+    now = time.time()
+    d = ring.decode("2001:db8:1:2:abcd::99", sealed_for("v6-pw"), now)
+    assert (d.status, d.conn_key, d.peer) == ("success", "2001:db8:1:2::10:6443", "2001:db8:1:2::10")
+    d = ring.decode("2001:db8:1:2:abcd::99", b"plain", now)
+    assert (d.status, d.peer) == ("unencrypted", "2001:db8:1:2::10")  # exactly one address matches
+    d = ring.decode("2001:db8:5:6:1:2:3:4", sealed_for("vee-pw"), now)
+    assert (d.status, d.peer) == ("success", "vee.example.net")  # a resolved address's /64
+    d = ring.decode("2001:db8:1:3::99", sealed_for("v6-pw"), now)  # another /64
+    assert (d.status, d.peer) == ("undecrypted", "2001:db8:1:3::99")
+    d = ring.decode("2001:db8:1:3::99", b"plain", now)
+    assert (d.status, d.peer) == ("success", "2001:db8:1:3::99")
+
+
+def test_reset_during_lookup_uses_the_new_passwords():
+    ring = None
+
+    def lookup(host):
+        ring.update([])  # the lock was reset while the name was being looked up
+        return frozenset({"2.2.2.2"})
+
+    ring = KeyRing(Resolver(lookup=lookup, clock=FakeClock()))
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    d = ring.decode("2.2.2.2", sealed_for("carl-pw"), time.time())
+    assert (d.status, d.conn_key, d.text) == ("undecrypted", None, "")
+
+
+def test_plain_or_junk_from_unknown_ip_looks_nothing_up():
+    ring, lookup = resolving_ring({"carl.example.net": {"1.1.1.1"}})
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    now = time.time()
+    assert ring.decode("8.8.8.8", b"GET / HTTP/1.0\r\n\r\n", now).peer == "8.8.8.8"
+    assert ring.decode("8.8.8.8", b"\x00\xff", now).status == "success"
+    assert lookup.calls == []  # e.g. a port scanner: no DNS traffic
+    ring.decode("8.8.8.8", sealed_for("carl-pw"), now)  # only a sealed frame triggers a lookup
     assert lookup.calls == ["carl.example.net"]

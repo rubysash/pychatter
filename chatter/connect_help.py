@@ -8,6 +8,14 @@ from tkinter import ttk
 from chatter.theme import current_palette
 
 _GLOBAL_V6 = ipaddress.ip_network("2000::/3")  # global unicast: not loopback, fe80::/10 or fc00::/7
+# Inside 2000::/3 but no use to give someone (listed here too, in case an older Python's
+# is_global doesn't know them): Teredo and 6to4 tunnels, and the documentation range.
+_NOT_YOURS_V6 = tuple(ipaddress.ip_network(n) for n in ("2001::/32", "2002::/16", "2001:db8::/32"))
+
+
+def _is_global_v6(address: ipaddress.IPv6Address) -> bool:
+    return (address.is_global and address in _GLOBAL_V6
+            and not any(address in net for net in _NOT_YOURS_V6))
 
 
 def usable_addresses(found: list[str]) -> list[str]:
@@ -18,7 +26,7 @@ def usable_addresses(found: list[str]) -> list[str]:
             address = ipaddress.ip_address(text.split("%")[0])
         except ValueError:
             continue
-        ok = not address.is_loopback if address.version == 4 else address in _GLOBAL_V6
+        ok = not address.is_loopback if address.version == 4 else _is_global_v6(address)
         shown = str(address)
         if ok and shown not in keep:
             keep.append(shown)

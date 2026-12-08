@@ -3,7 +3,7 @@ import sqlite3
 from collections.abc import Callable
 from tkinter import messagebox
 
-from chatter.address import ADDRESS_ERROR, format_key, normalize_address, parse_key
+from chatter.address import ADDRESS_ERROR, format_key, normalize_address
 from chatter.colors import is_readable, is_valid_hex, next_unused_color
 from chatter.config import CONNECTION_COLORS
 from chatter.connection_list import ConnectionList
@@ -68,14 +68,16 @@ class Connections:
 
     def delete(self, key: str) -> None:
         """Delete a connection, after confirming. Its messages are kept."""
-        address, port = parse_key(key)
+        endpoint = self.endpoint(key)
+        if endpoint is None:
+            return
         if not messagebox.askyesno(
             "Delete Connection",
             f"Delete {self.name_for(key)} ({key}) from your connections?\n\n"
             "Its message history is kept; use Delete Logs to remove that too.",
         ) or self._is_locked():  # the idle lock fired while the dialog was open
             return
-        self.store.delete_connection(address, port)
+        self.store.delete_connection(*endpoint)
         self.reload()
         self._on_deleted(key)
 
@@ -88,9 +90,11 @@ class Connections:
         nickname = ask(f"Nickname for {key} (leave empty for none):", current)
         if nickname is None or self._is_locked():
             return
-        address, port = parse_key(key)
+        endpoint = self.endpoint(key)
+        if endpoint is None:
+            return
         try:
-            self.store.set_nickname(address, port, nickname.strip())
+            self.store.set_nickname(*endpoint, nickname.strip())
         except sqlite3.Error as e:
             messagebox.showerror("Database Error", f"Failed to save nickname: {e}")
             return
@@ -98,15 +102,25 @@ class Connections:
         self._on_changed()
 
     def set_password(self, key: str, password: str) -> bool:
-        """Save the connection password ("" removes it). False on DB error."""
-        address, port = parse_key(key)
+        """Save the connection password ("" removes it). False on DB error or when
+        `key` is no longer a connection."""
+        endpoint = self.endpoint(key)
+        if endpoint is None:
+            return False
         try:
-            self.store.set_password(address, port, password)
+            self.store.set_password(*endpoint, password)
         except sqlite3.Error as e:
             messagebox.showerror("Database Error", f"Failed to save password: {e}")
             return False
         self.reload()
         return True
+
+    def endpoint(self, key: str) -> tuple[str, int] | None:
+        """The connection's (address, port) exactly as saved, None if `key` is not a
+        connection. Keys are never parsed: a row saved by 2.3.1 or older may hold an
+        address or port that today's Add Connection would refuse, and the stored
+        fields' encryption is bound to the saved values, so they are used as they are."""
+        return self.store.endpoint(key)
 
     def name_for(self, key: str) -> str:
         """The connection's nickname, else `key`."""
@@ -114,8 +128,8 @@ class Connections:
 
     def recolor(self, key: str, color: str) -> None:
         """Recolor a connection in the list, heading, recipient and chat at once."""
-        address, port = parse_key(key)
-        if not self.save(address, port, color):
+        endpoint = self.endpoint(key)
+        if endpoint is None or not self.save(*endpoint, color):
             return
         self.reload()
         self._on_changed()

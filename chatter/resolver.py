@@ -68,12 +68,20 @@ class Resolver:
         return answer is None or self._clock() >= answer.next_check
 
     def remember(self, host: str, ips: Iterable[str]) -> None:
-        """Record a fresh answer learned elsewhere (e.g. the addresses a connect used)."""
+        """Add addresses learned elsewhere (e.g. the one a connect used) without
+        making the entry fresh: a connect shows one address of the name, not all of
+        them (a dual-stack name has an IPv4 and an IPv6 one). A fresh entry gets them
+        added and keeps its expiry; a missing or stale one holds just them and stays
+        stale, so the next unmatched sealed frame still looks the name up."""
         ips = frozenset(ips)
         if not ips:
             return
         with self._lock:
-            self._answers[host] = _Answer(ips, self._clock() + self._ttl)
+            old = self._answers.get(host)
+            if old is not None and not self._is_stale_locked(host):
+                self._answers[host] = _Answer(old.ips | ips, old.next_check)
+            else:
+                self._answers[host] = _Answer(ips, old.next_check if old else self._clock())
 
     def refresh(self, hosts: Iterable[str]) -> None:
         """Look up the stale ones among `hosts`, side by side; returns within about `timeout`.

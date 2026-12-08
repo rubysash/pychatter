@@ -4,9 +4,16 @@ from types import SimpleNamespace
 
 from chatter import messaging, wire
 from chatter.address import format_key
-from chatter.keyring import KeyRing, UnreadablePasswordError
+from chatter.keyring import KeyRing, UnknownConnectionError, UnreadablePasswordError
 from chatter.messaging import MessageEvents
 from chatter.resolver import Resolver
+
+
+def _plain_ring():
+    """Contacts without passwords: sends to them go out as plain text."""
+    ring = KeyRing()
+    ring.update([_conn("10.0.0.1", 7000, ""), _conn("10.0.0.2", 7000, ""), _conn("10.0.0.2", 7001, "")])
+    return ring
 
 
 def test_server_callbacks_queue_events():
@@ -26,7 +33,7 @@ def test_server_callbacks_queue_events():
 def test_send_success_queues_sent(monkeypatch):
     calls = []
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: calls.append(a))
-    events = MessageEvents(KeyRing())
+    events = MessageEvents(_plain_ring())
     events.send("10.0.0.1", 7000, "hello")
     events.join_senders(2)
     [(kind, msg, msg_id)] = events.take()
@@ -43,7 +50,7 @@ def test_send_failures_queue_send_failed(monkeypatch):
         raise next(errors)
 
     monkeypatch.setattr(messaging, "send_message", boom)
-    events = MessageEvents(KeyRing())
+    events = MessageEvents(_plain_ring())
     events.send("10.0.0.1", 7000, "a")
     events.join_senders(2)
     events.send("10.0.0.1", 7000, "b")
@@ -57,7 +64,7 @@ def test_send_failures_queue_send_failed(monkeypatch):
 
 def test_send_returns_at_once_and_join_waits(monkeypatch):
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: time.sleep(0.3))
-    events = MessageEvents(KeyRing())
+    events = MessageEvents(_plain_ring())
     start = time.monotonic()
     events.send("10.0.0.1", 7000, "slow")
     assert time.monotonic() - start < 0.1
@@ -69,7 +76,7 @@ def test_send_returns_at_once_and_join_waits(monkeypatch):
 def test_join_senders_gives_up_after_timeout(monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: release.wait(5))
-    events = MessageEvents(KeyRing())
+    events = MessageEvents(_plain_ring())
     events.send("10.0.0.1", 7000, "stuck")
     start = time.monotonic()
     events.join_senders(0.2)
@@ -83,7 +90,7 @@ def test_sends_are_delivered_and_reported_in_submission_order(monkeypatch):
             time.sleep(0.3)
 
     monkeypatch.setattr(messaging, "send_message", slow_then_fast)
-    events = MessageEvents(KeyRing())
+    events = MessageEvents(_plain_ring())
     events.send("10.0.0.1", 7000, "first")
     events.send("10.0.0.1", 7000, "second")
     events.join_senders(3)
@@ -99,7 +106,7 @@ def test_join_timeout_hands_back_queued_sends_as_failures(monkeypatch):
         release.wait(5)
 
     monkeypatch.setattr(messaging, "send_message", stuck_send)
-    events = MessageEvents(KeyRing())
+    events = MessageEvents(_plain_ring())
     events.send("10.0.0.1", 7000, "in flight")
     events.send("10.0.0.1", 7000, "queued 1")
     events.send("10.0.0.2", 7001, "queued 2")
@@ -119,7 +126,7 @@ def test_join_timeout_hands_back_queued_sends_as_failures(monkeypatch):
 
 def test_join_without_timeout_hands_back_nothing(monkeypatch):
     monkeypatch.setattr(messaging, "send_message", lambda *a, **k: None)
-    events = MessageEvents(KeyRing())
+    events = MessageEvents(_plain_ring())
     events.send("10.0.0.1", 7000, "a")
     events.join_senders(2)
     assert [kind for kind, *_ in events.take()] == ["sent"]
@@ -178,7 +185,7 @@ def test_send_unreadable_password_reports_failure(monkeypatch):
     ring = KeyRing()
     c = _conn("10.0.0.1", 7000, "")
     c.password_unreadable = True
-    ring.update([c])
+    ring.update([c, _conn("10.0.0.2", 7000, "")])
     events = MessageEvents(ring)
     events.send("10.0.0.1", 7000, "hello")
     events.send("10.0.0.2", 7000, "after")
@@ -283,6 +290,59 @@ def test_refresh_addresses_looks_up_a_stale_name_off_the_calling_thread():
     assert threads and all(t is not threading.main_thread() for t in threads)
     assert ring.addresses_for("carl.test:7000") == ["carl.test", "1.2.3.4"]
     assert events.refresh_addresses("carl.test:7000") is False  # fresh now
+
+
+def test_send_to_an_unknown_key_fails_and_is_never_plain(monkeypatch):
+    calls = []
+    monkeypatch.setattr(messaging, "send_message", lambda *a, **k: calls.append(a))
+    ring = KeyRing()
+    ring.update([_conn("10.0.0.1", 7000, "pw")])
+    events = MessageEvents(ring)
+    events.send("10.0.0.9", 7000, "who?")
+    events.join_senders(2)
+    [(kind, msg, error)] = events.take()
+    assert calls == []
+    assert (kind, msg.text, msg.status) == ("send_failed", "who?", "failure")
+    assert isinstance(error, UnknownConnectionError)
+
+
+def test_send_to_legacy_hostname_row_is_sealed(monkeypatch):
+    """A row saved by 2.3.1 or older as "MyPC": the stored key is used, never a normalized one."""
+    calls = []
+    monkeypatch.setattr(messaging, "send_message", lambda *a, **k: calls.append(a))
+    ring = KeyRing()
+    ring.update([_conn("MyPC", 6443, "pw")])
+    events = MessageEvents(ring)
+    events.send("MyPC", 6443, "secret text")
+    events.join_senders(2)
+    [(kind, msg, msg_id)] = events.take()
+    [(host, port, data)] = calls
+    assert (host, port) == ("MyPC", 6443)
+    assert data.startswith(b"PCE2") and b"secret text" not in data
+    assert (kind, msg.peer) == ("sent", "MyPC") and msg_id
+
+
+def test_received_sealed_for_a_contact_with_an_out_of_range_port():
+    sender = KeyRing()
+    sender.update([_conn("9.9.9.9", 1, "pw")])
+    sealed, _mid = sender.encode("9.9.9.9:1", "legacy port")
+    ring = KeyRing()
+    ring.update([_conn("10.0.0.5", 70000, "pw")])  # saved by an old version that didn't check
+    events = MessageEvents(ring)
+    events.received("10.0.0.5", 51000, sealed)
+    [(kind, msg, decoded)] = events.take()
+    assert (msg.text, msg.port, msg.status, msg.peer) == ("legacy port", 70000, "success", "10.0.0.5")
+
+
+def test_refresh_addresses_looks_up_a_legacy_name_by_its_normalized_form():
+    ring, threads = _resolving_ring({"mypc": {"1.2.3.4"}}, _conn("MyPC", 6443, "pw"),
+                                    _conn("my host", 6443, "pw"))
+    events = MessageEvents(ring)
+    assert events.refresh_addresses("my host:6443") is False  # not a valid name: never looked up
+    assert events.refresh_addresses("MyPC:6443") is True
+    assert _wait_for(lambda: events.queue.qsize())
+    assert events.take() == [("resolved", "MyPC:6443")]
+    assert ring.addresses_for("MyPC:6443") == ["MyPC", "1.2.3.4"]
 
 
 def test_refresh_addresses_outcome_dropped_after_reset():

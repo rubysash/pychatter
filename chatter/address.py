@@ -50,7 +50,11 @@ def format_key(address: str, port: int) -> str:
 
 
 def parse_key(key: str) -> tuple[str, int]:
-    """Inverse of format_key; raises ValueError on a malformed key."""
+    """Inverse of format_key; raises ValueError on a malformed key.
+
+    For new keys only. Never call it on a key that came from storage: rows saved by
+    2.3.1 and older were not validated ("MyPC", "my host", port 70000), so their keys
+    may not parse or may parse to another key. Use the saved address and port instead."""
     m = _BRACKET_KEY_RE.fullmatch(key)
     if m:
         address, port = m.group(1), m.group(2)

@@ -10,7 +10,7 @@ from tkinter import messagebox, simpledialog, ttk
 import ttkbootstrap as tb
 
 from chatter.add_connection_dialog import AddConnectionDialog
-from chatter.address import format_key, parse_key
+from chatter.address import format_key
 from chatter.config import APP_TITLE, DEFAULT_PORT
 from chatter.connect_help import ConnectHelpDialog, local_ips
 from chatter.connection_list import ConnectionList
@@ -351,8 +351,11 @@ class ChatApp:
         if self.keyring.has_unreadable(self.target):
             messagebox.showerror("Error", self._unreadable_text(self.target))
             return False
-        address, port = parse_key(self.target)
-        self.events.send(address, port, text)
+        endpoint = self.connections.endpoint(self.target)  # as saved: the key is never parsed
+        if endpoint is None:  # deleted meanwhile
+            messagebox.showerror("Error", "Select who to send to in the Connections list first.")
+            return False
+        self.events.send(*endpoint, text)
         return True
 
     def set_target(self, key: str | None) -> None:
@@ -419,8 +422,6 @@ class ChatApp:
             self.connections.reload()
         if saved and not self.freeze.get():
             self.refresh()
-        for key in retries:
-            self._retry_undecrypted(key)
         for text in notices:
             self.log_view.append_notice(text)
         for message, error in failures:
@@ -429,6 +430,11 @@ class ChatApp:
                     format_key(message.peer or message.ip, message.port)))
             else:
                 messagebox.showerror("Error", f"Failed to send message: {error}")
+        # Last, so a retry that goes wrong can't lose the batch's notices and dialogs.
+        for key in retries:
+            if self._retry_undecrypted(key):  # it redrew the log, which wiped the notices
+                for text in notices:
+                    self.log_view.append_notice(text)
 
     def _check_received(self, message: Message, decoded: Decoded) -> tuple[str | None, bool]:
         """(notice, forget_old): a notice means drop the message (too old or a repeat);
@@ -484,7 +490,8 @@ class ChatApp:
         if not self.events.refresh_addresses(key):
             self._retry_undecrypted(key)
 
-    def _retry_undecrypted(self, key: str) -> None:
+    def _retry_undecrypted(self, key: str) -> bool:
+        """The retry itself (cached answers only). True when it redrew the log."""
         changed, notices = False, []
         for message in self.store.undecrypted_messages(self.keyring.addresses_for(key)):
             if message.payload is None:  # the saved frame itself can't be read
@@ -494,7 +501,7 @@ class ChatApp:
                                           refresh=False)
             if decoded.status != "success" or not decoded.conn_key:
                 continue
-            port = parse_key(decoded.conn_key)[1]
+            port = decoded.port  # the contact's saved port
             try:
                 if decoded.msg_id and self._is_seen(decoded.msg_id):
                     self.store.delete_message(message.id)
@@ -516,6 +523,7 @@ class ChatApp:
             self.refresh()
         for text in notices:  # after the redraw, which would wipe them
             self.log_view.append_notice(text)
+        return changed
 
     def _on_freeze_changed(self, *_) -> None:
         if not self.freeze.get():
@@ -626,17 +634,25 @@ class ChatApp:
         Nothing is read while the vault is closed."""
         if self.store.vault is None:
             return
+        conns = self.store.connections()
         key = self.connection_list.selected()
-        peer = parse_key(key)[0] if key else None  # every port for the address
-        self.log_view.show(self.store.messages(peer=peer, limit=self.log_view.limit),
-                           self.store.connection_colors(), self.store.connection_names())
+        if key is None:
+            messages = self.store.messages(limit=self.log_view.limit)
+        else:  # every port for the connection's saved address (the key is never parsed)
+            address = next((c.ip for c in conns if c.key == key), None)
+            messages = [] if address is None else self.store.messages(peer=address, limit=self.log_view.limit)
+        self.log_view.show(messages, {c.key: c.color for c in conns},
+                           {c.key: c.nickname for c in conns if c.nickname}, {c.key: c.ip for c in conns})
 
     def delete_logs(self) -> None:
         key = self.connection_list.selected()
         if key is None:
             messagebox.showerror("Error", "Select a connection in the list to delete its logs.")
             return
-        address = parse_key(key)[0]
+        endpoint = self.connections.endpoint(key)
+        if endpoint is None:  # deleted meanwhile
+            return
+        address = endpoint[0]
         name = self.connections.name_for(key)
         label = address if name == key else f"{name} ({address})"
         question = f"Are you sure you want to delete all logs for {label}?"

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from chatter.address import format_key, parse_key
+from chatter.address import format_key
 from chatter.colors import is_valid_hex
 from chatter.config import CONNECTION_COLORS
 from chatter.storage import Message
@@ -19,7 +19,9 @@ _NEAR_TOP = 0.1
 _EXPANDED_LIMIT = 500
 _SUFFIXES = {"failure": " (FAILED)", "unencrypted": "  (not encrypted)"}
 _UNDECRYPTED_KNOWN = "[invalid decryption, right-click the user]"
-_UNDECRYPTED_UNKNOWN = "[invalid decryption, add this IP as a connection]"
+# Also shown when the sender is a hostname contact whose lookup failed, or several contacts share the IP.
+_UNDECRYPTED_UNKNOWN = ("[invalid decryption, add this IP as a connection or set the right password for "
+                        "this contact]")
 
 
 class LogView(ttk.Frame):
@@ -73,13 +75,15 @@ class LogView(ttk.Frame):
         self._bold.configure(size=size)
 
     def show(self, messages: list[Message], colors: dict[str, str],
-             names: dict[str, str] | None = None) -> bool:
-        """Redraw if the messages, colors or nicknames changed. Returns True when it redrew.
-        `colors` and `names` are keyed by connection key; a message is drawn as the
-        contact whose key is its peer and port, else the first contact with its peer
-        address, else as the bare address."""
-        names = names or {}
-        key = (tuple(m.id for m in messages), tuple(sorted(colors.items())), tuple(sorted(names.items())))
+             names: dict[str, str] | None = None, addresses: dict[str, str] | None = None) -> bool:
+        """Redraw if the messages, colors, nicknames or addresses changed. Returns True when
+        it redrew. `colors`, `names` and `addresses` (each connection's saved address, in
+        id order) are keyed by connection key; a message is drawn as the contact whose key
+        is its peer and port, else the first contact with its peer address, else as the
+        bare address. Keys are never parsed: without `addresses` there is no address fallback."""
+        names, addresses = names or {}, addresses or {}
+        key = (tuple(m.id for m in messages), tuple(sorted(colors.items())), tuple(sorted(names.items())),
+               tuple(addresses.items()))
         if key == self._last_key:
             return False
         self._last_key = key
@@ -88,8 +92,8 @@ class LogView(ttk.Frame):
         self.text.update_idletasks()  # settle layout so yview() is current
         at_bottom = self.text.yview()[1] == 1.0
         top = self.text.yview()[0]
-        address_colors = _by_address(colors)
-        address_names = _by_address(names)
+        address_colors = _by_address(colors, addresses)
+        address_names = _by_address(names, addresses)
 
         self.text["state"] = "normal"
         self.text.delete("1.0", "end")
@@ -109,7 +113,8 @@ class LogView(ttk.Frame):
             self.text.insert("end", f"{arrow}{name}", (ink, "name", msg_tag), ": ", (ink, msg_tag))
             text, suffix = m.text, _SUFFIXES.get(m.status, "")
             if m.status == "undecrypted":
-                text = _UNDECRYPTED_KNOWN if peer in address_colors else _UNDECRYPTED_UNKNOWN
+                known = conn in colors or peer in address_colors
+                text = _UNDECRYPTED_KNOWN if known else _UNDECRYPTED_UNKNOWN
             body = "own" if m.direction == "out" else ink
             self.text.insert("end", f"{text}{suffix}", (body, msg_tag), "\n", ())
         self._tag_links()
@@ -174,12 +179,11 @@ class LogView(ttk.Frame):
                 self._on_need_more()
 
 
-def _by_address(by_key: dict[str, str]) -> dict[str, str]:
-    """The first value for each address of a dict keyed by connection key."""
+def _by_address(by_key: dict[str, str], addresses: dict[str, str]) -> dict[str, str]:
+    """The first value (in `addresses` order) for each saved address of a dict keyed by
+    connection key."""
     result: dict[str, str] = {}
-    for key, value in by_key.items():
-        try:
-            result.setdefault(parse_key(key)[0], value)
-        except ValueError:  # not a connection key: nothing to fall back to
-            continue
+    for key, address in addresses.items():
+        if key in by_key:
+            result.setdefault(address, by_key[key])
     return result

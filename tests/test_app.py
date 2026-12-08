@@ -63,10 +63,12 @@ class HostTable:
     def __init__(self):
         self.answers: dict[str, set[str]] = {}
         self.threads: list[threading.Thread] = []
+        self.names: list[str] = []  # every name looked up
         self.gate: threading.Event | None = None  # set: lookups wait for it
 
     def __call__(self, host):
         self.threads.append(threading.current_thread())
+        self.names.append(host)
         if self.gate is not None:
             self.gate.wait(5)
         if host not in self.answers:
@@ -1323,3 +1325,110 @@ def test_send_to_hostname_uses_target_peer(app, tk_root, hosts, monkeypatch):
     assert "→ Carl: hello carl" in log_text(app)
     assert app.resolver.cached(CARL) == {"203.0.113.7"}  # learned from the send, no lookup
     assert hosts.threads == []
+
+
+# Rows saved by 2.3.1 and older, whose Add Connection didn't check the address or port
+def add_legacy(app, ip, port, password=None, nickname=None):
+    """Save a connection as an old version would have, unchecked."""
+    app.store.save_connection(ip, port, CORAL, nickname)
+    if password:
+        app.store.set_password(ip, port, password)
+    app.connections.reload()
+    return f"{ip}:{port}"
+
+
+@pytest.mark.parametrize("address", ["MyPC", "DESKTOP-AB12", "carl.example.net."])
+def test_send_to_legacy_password_contact_is_sealed(app, tk_root, monkeypatch, address):
+    sent = capture_sends(monkeypatch)
+    key = add_legacy(app, address, 6443, SHARED_PW)
+    app.select_log_filter(key)
+    assert app.target == key
+    assert app.send("never in the clear") is True
+    assert pump(tk_root, lambda: sent and app.store.messages())
+    [(host, port, data)] = sent
+    assert data.startswith(b"PCE2") and b"never in the clear" not in data, data
+    assert (host, port) == (address, 6443)
+    [msg] = app.store.messages(peer=address)
+    assert (msg.direction, msg.status) == ("out", "success")
+    assert f"→ {address}: never in the clear" in log_text(app)
+
+
+def test_send_to_a_key_missing_from_the_keyring_fails_visibly(app, tk_root, dialogs, monkeypatch):
+    sent = capture_sends(monkeypatch)
+    app.add_connection("10.0.4.20", "7000", "Gus", CORAL)
+    set_password_via_dialog(app, "10.0.4.20:7000", SHARED_PW)
+    app.keyring.update([])  # out of step with the saved connections, however that happened
+    assert app.send("not in the clear") is True
+    assert pump(tk_root, lambda: errors(dialogs))
+    [(_kind, title, text)] = errors(dialogs)
+    assert title == "Error" and text.startswith("Failed to send message:") and "10.0.4.20:7000" in text
+    assert sent == []
+    [msg] = app.store.messages()
+    assert (msg.text, msg.status) == ("not in the clear", "failure")
+    app.set_target("10.9.9.9:7000")  # not a connection at all
+    app.message_input._text.insert("1.0", "keep me")
+    app.message_input.submit()
+    assert errors(dialogs)[-1] == ("showerror", "Error",
+                                   "Select who to send to in the Connections list first.")
+    assert app.message_input.text == "keep me" and sent == []
+
+
+def test_legacy_rows_stay_usable(app, tk_root, hosts, dialogs, monkeypatch):
+    sent = capture_sends(monkeypatch)
+    keys = [add_legacy(app, "MyPC", 6443, SHARED_PW), add_legacy(app, "my host", 6443),
+            add_legacy(app, "10.0.0.5", 70000)]
+    assert keys == ["MyPC:6443", "my host:6443", "10.0.0.5:70000"]
+    for key, address in zip(keys, ("MyPC", "my host", "10.0.0.5"), strict=True):
+        app.store.save_message(Message("2026-12-08 00:00:01", address, 51000, f"old {address}", "in",
+                                       peer=address))
+        app.select_log_filter(key)  # raised in refresh() and stopped the poll before
+        assert heading(app) == f"Logs for: {key}"
+        assert f"{address}: old {address}" in log_text(app)
+        app._poll()
+        assert sum("_poll" in s for s in pending_after_scripts(app.root)) == 1
+        app.set_connection_color(key, SKY)
+        app.connections.rename(key, lambda prompt, current, a=address: f"Nick {a}")
+        set_password_via_dialog(app, key, OTHER_PW)
+        assert heading(app) == f"Logs for: Nick {address}"
+    conns = app.store.connections()
+    assert [(c.key, c.color, c.nickname, c.password) for c in conns] == [
+        (k, SKY, f"Nick {a}", OTHER_PW) for k, a in zip(keys, ("MyPC", "my host", "10.0.0.5"), strict=True)]
+    app.select_log_filter(keys[0])
+    assert app.send("sealed for pc") is True
+    assert pump(tk_root, lambda: sent)
+    assert sent[0][:2] == ("MyPC", 6443) and sent[0][2].startswith(b"PCE2")
+    app.delete_logs()
+    assert app.store.messages(peer="MyPC") == []
+    assert ("showinfo", "Logs Deleted", "All logs for Nick MyPC (MyPC) have been deleted.") in dialogs
+    for key in keys:
+        app.delete_connection(key)
+    assert app.store.connections() == []
+    assert "my host" not in hosts.names  # not a valid name: never looked up
+
+
+def test_legacy_contacts_receive_sealed_frames(app, tk_root, hosts):
+    start_server_on_free_port(app)
+    hosts.answers["mypc"] = {"127.0.0.1"}  # looked up by its normalized name
+    add_legacy(app, "MyPC", 6443, SHARED_PW, "Pc")
+    add_legacy(app, "10.0.0.5", 70000, OTHER_PW, "Big")
+    add_legacy(app, "my host", 6443, "Third-Password-1")
+    send_message("127.0.0.1", app.server_control.port, seal("from my pc", SHARED_PW))
+    assert pump(tk_root, lambda: "Pc: from my pc" in log_text(app), timeout=5)
+    app.events.received("10.0.0.5", 51000, seal("big port", OTHER_PW))
+    assert pump(tk_root, lambda: "Big: big port" in log_text(app))
+    rows = sorted((m.peer, m.port, m.text, m.status) for m in app.store.messages())
+    assert rows == [("10.0.0.5", 70000, "big port", "success"), ("MyPC", 6443, "from my pc", "success")]
+    assert "my host" not in hosts.names and not hosts.ran_on_tk_thread()
+
+
+def test_retries_run_after_the_batch_notices_and_failure_dialogs(app, monkeypatch):
+    order = []
+    monkeypatch.setattr(app, "_retry_undecrypted", lambda key: order.append(("retry", key)) or True)
+    monkeypatch.setattr(app.log_view, "append_notice", lambda text: order.append(("notice", text)))
+    monkeypatch.setattr(app_module.messagebox, "showerror", lambda title, text: order.append(("error", text)))
+    failed = Message("2026-12-08 10:00:00", "10.0.3.7", 7000, "x", "out", "failure")
+    app._apply_events([("resolved", "carl.test:7000"), ("server_error", "boom"),
+                       ("send_failed", failed, OSError("no route"))])
+    # A retry that redrew the log wiped the notices: they are shown again.
+    assert order == [("notice", "boom"), ("error", "Failed to send message: no route"),
+                     ("retry", "carl.test:7000"), ("notice", "boom")]

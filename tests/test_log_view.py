@@ -6,6 +6,7 @@ from chatter.storage import Message
 from chatter.theme import Palette
 
 RED = "#FF7B72"  # Coral: readable on the dark theme, so drawn as is
+ADDRS = {"10.0.0.1:5000": "10.0.0.1"}  # each connection key's saved address
 
 
 def msg(i, text="hi", direction="in", ip="10.0.0.1", port=5000, status="success"):
@@ -54,7 +55,7 @@ def test_outgoing_white_bold_incoming_colored(view):
 
 def test_ip_color_fallback_and_white(view):
     view.show([msg(1, "fallback", port=6000), msg(2, "plain", ip="9.9.9.9")],
-              {"10.0.0.1:5000": RED})
+              {"10.0.0.1:5000": RED}, addresses=ADDRS)
     assert RED in tags_at(view, "fallback")
     assert view.palette.fg in tags_at(view, "plain")
 
@@ -132,7 +133,7 @@ def test_nickname_replaces_ip_and_no_timestamp(view):
 
 
 def test_nickname_ip_fallback_for_other_ports(view):
-    view.show([msg(1, "from ephemeral port", port=51000)], {}, {"10.0.0.1:5000": "Bob"})
+    view.show([msg(1, "from ephemeral port", port=51000)], {}, {"10.0.0.1:5000": "Bob"}, ADDRS)
     assert line(view) == "Bob: from ephemeral port"
 
 
@@ -167,13 +168,14 @@ def test_undecrypted_known_and_unknown_ip(view):
     view.show([msg(1, "", status="undecrypted"), msg(2, "", ip="9.9.9.9", status="undecrypted")],
               {"10.0.0.1:5000": RED}, {"10.0.0.1:5000": "Bob"})
     assert line(view, 1) == "Bob: [invalid decryption, right-click the user]"
-    assert line(view, 2) == "9.9.9.9: [invalid decryption, add this IP as a connection]"
+    assert line(view, 2) == ("9.9.9.9: [invalid decryption, add this IP as a connection or set the right "
+                             "password for this contact]")
     assert RED in tags_at(view, "invalid")
     assert view.message_at(*_xy(view, "1.8"))[0].ip == "10.0.0.1"
 
 
 def test_undecrypted_known_ip_via_port_fallback(view):
-    view.show([msg(1, "", port=6000, status="undecrypted")], {"10.0.0.1:5000": RED})
+    view.show([msg(1, "", port=6000, status="undecrypted")], {"10.0.0.1:5000": RED}, addresses=ADDRS)
     assert line(view) == "10.0.0.1: [invalid decryption, right-click the user]"
 
 
@@ -200,9 +202,24 @@ def test_hostname_contact_named_and_colored_by_peer(view):
 
 def test_ipv6_peer_falls_back_to_first_contact_with_the_address(view):
     v6 = Message("2026-01-01 00:00:01", "2001:db8::5", 51000, "", "in", "undecrypted", 1, peer="2001:db8::5")
-    view.show([v6], {"[2001:db8::5]:6443": RED}, {"[2001:db8::5]:6443": "Vee"})
+    view.show([v6], {"[2001:db8::5]:6443": RED}, {"[2001:db8::5]:6443": "Vee"},
+              {"[2001:db8::5]:6443": "2001:db8::5"})
     assert line(view) == "Vee: [invalid decryption, right-click the user]"
     assert RED in tags_at(view, "invalid")
+
+
+def test_legacy_rows_fall_back_by_their_saved_address(view):
+    """Rows saved by 2.3.1 and older ("MyPC", "my host", port 70000): the saved address, never a
+    parsed key, names and colors messages from other ports."""
+    keys = {"MyPC:6443": "MyPC", "my host:6443": "my host", "10.0.0.5:70000": "10.0.0.5"}
+    msgs = [Message("2026-01-01 00:00:01", "1.2.3.4", 51000, "pc", "in", "success", 1, peer="MyPC"),
+            Message("2026-01-01 00:00:02", "my host", 6443, "spc", "out", "success", 2, peer="my host"),
+            Message("2026-01-01 00:00:03", "10.0.0.5", 51000, "", "in", "undecrypted", 3, peer="10.0.0.5")]
+    view.show(msgs, {k: RED for k in keys}, {"MyPC:6443": "Pc", "my host:6443": "Spacey",
+                                              "10.0.0.5:70000": "Big"}, keys)
+    assert [line(view, n) for n in (1, 2, 3)] == [
+        "Pc: pc", "→ Spacey: spc", "Big: [invalid decryption, right-click the user]"]
+    assert RED in tags_at(view, "pc")
 
 
 def test_font_size_and_light_palette(view):

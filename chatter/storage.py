@@ -262,6 +262,14 @@ class ChatStore:
         with self._connect() as conn:
             conn.execute("DELETE FROM connections WHERE ip = ? AND port = ?", (ip, port))
 
+    def endpoint(self, key: str) -> tuple[str, int] | None:
+        """The (ip, port) saved for the connection whose key is `key`, exactly as stored;
+        None if there is none. Keys are never parsed: rows saved by 2.3.1 and older were
+        not validated ("MyPC", "my host", port 70000) and are matched as they are."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT ip, port FROM connections ORDER BY id").fetchall()
+        return next(((ip, int(port)) for ip, port in rows if format_key(ip, int(port)) == key), None)
+
     def key_for_peer(self, peer: str) -> str | None:
         """The key of the first contact (by id) with this address."""
         with self._connect() as conn:

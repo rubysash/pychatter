@@ -13,7 +13,7 @@ import queue
 import threading
 import time
 
-from chatter.address import format_key, is_ip, parse_key
+from chatter.address import format_key
 from chatter.keyring import KeyRing
 from chatter.network import send_message
 from chatter.storage import Message
@@ -32,9 +32,11 @@ class MessageEvents:
         self._generation = 0  # bumped by forget_sends(); only written by the Tk thread
 
     def send(self, address: str, port: int, text: str) -> None:
-        """Queue a send to a contact's (normalized) address for the single worker
-        thread, which sends in submission order; the outcome arrives as an event.
-        The timestamp is taken now, when the user pressed Send."""
+        """Queue a send to a contact for the single worker thread, which sends in
+        submission order; the outcome arrives as an event. `address` and `port` are
+        the connection's as saved (Connection.ip / .port, never re-normalized), so
+        format_key(address, port) is its key. The timestamp is taken now, when the
+        user pressed Send."""
         if self._worker is None or not self._worker.is_alive():
             self._worker = threading.Thread(target=self._run, daemon=True)
             self._worker.start()
@@ -45,16 +47,13 @@ class MessageEvents:
         background thread (never the caller's: it may be the Tk thread) and queue
         ("resolved", key) when done, whether or not the lookup worked. Returns True
         when it started one; False when there is nothing to look up (an IP contact,
-        a fresh answer, no resolver)."""
+        an address that isn't a valid name, a fresh answer, no resolver)."""
         resolver = self.keyring.resolver
-        try:
-            address, _ = parse_key(key)
-        except ValueError:
-            return False
-        if resolver is None or is_ip(address) or not resolver.is_stale(address):
+        host = self.keyring.host_for(key)
+        if resolver is None or host is None or not resolver.is_stale(host):
             return False
         threading.Thread(target=self._refresh, args=(key, self._generation), daemon=True,
-                         name=f"refresh {address}").start()
+                         name=f"refresh {host}").start()
         return True
 
     def _refresh(self, key: str, generation: int) -> None:
@@ -83,8 +82,8 @@ class MessageEvents:
         """ChatServer on_message callback (server handler thread): opens the
         frame here, off the Tk thread."""
         decoded = self.keyring.decode(ip, data, time.time())  # may look hostname contacts up
-        if decoded.status == "success" and decoded.conn_key:
-            port = parse_key(decoded.conn_key)[1]
+        if decoded.status == "success" and decoded.port is not None:
+            port = decoded.port  # the contact's saved port
         payload = data if decoded.status == "undecrypted" else None
         self.queue.put(("received", Message(now(), ip, port, decoded.text, "in", decoded.status,
                                             payload=payload, peer=decoded.peer), decoded))
@@ -143,7 +142,7 @@ class MessageEvents:
             self._send(*item)
 
     def _send(self, address: str, port: int, text: str, timestamp: str, generation: int) -> None:
-        key = format_key(address, port)
+        key = format_key(address, port)  # as Connection.key: the saved address and port, not parsed
         try:
             data, msg_id = self.keyring.encode(key, text)
             if generation != self._generation:  # reset meanwhile: the keyring may be empty now
@@ -152,7 +151,7 @@ class MessageEvents:
         except Exception as e:  # the worker must outlive any one bad send
             self.queue.put(("send_failed", _sent(timestamp, address, port, text, "failure"), e, generation))
         else:
-            if connected:  # a hostname contact's fresh address, learned for free
+            if connected:  # one of a hostname contact's current addresses, learned for free
                 self.keyring.note_sent(key, [connected])
             self.queue.put(("sent", _sent(timestamp, address, port, text), msg_id, generation))
 
