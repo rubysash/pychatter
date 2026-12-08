@@ -18,6 +18,15 @@ Python Chat Client so everything not going through big data collection server.
   (`db_manager.py` is experimental). Run them from the repo root, e.g. `python tools/make_wavs.py`;
   they need `requirements-dev.txt`.
 
+## Changes in 1.2.0
+
+- The code now lives in the `chatter/` package (one module per concern); `pychatter.py` is just the entry point.
+- `config.py` moved to `chatter/config.py`. If you edited the old root `config.py`, re-apply those edits there.
+- Helper scripts moved to `tools/`; a pytest suite and ruff config were added.
+- Fixes: old v1.1.0 databases are migrated atomically (outgoing messages keep their direction);
+  messages are sent and logged in the order you send them; unchecking Freeze refreshes the log at once;
+  queued and in-flight messages are saved when the window closes.
+
 ## Run tests
 
 ```
@@ -54,7 +63,6 @@ netsh advfirewall firewall delete rule name="PyChatter 6443 from 192.168.1.100"
 ## Todo
 
 - encryption
-- refactor
 - send files
 
   
