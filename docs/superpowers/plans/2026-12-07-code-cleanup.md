@@ -175,11 +175,13 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
 
 **Interfaces:** Produces `class Sounds(sound_dir: Path, cooldown: float = 0.1)` with `load() -> bool`, `play(kind: Literal["sent", "received"]) -> None` (a no-op if not loaded) and `close() -> None`.
 
-- [ ] **Step 1: Write the failing tests:** `test_missing_files_load_false_and_play_is_noop` (an empty `tmp_path` gives `load() is False`, and `play("received")` doesn't raise); `test_loads_repo_sounds` (`Sounds(SOUND_DIR).load()` is True, or skip if the mixer can't open an audio device).
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Any `pygame.error` or `FileNotFoundError` in `load()` prints one warning and returns False.
-- [ ] **Step 4: Run.** Expected: PASS. Then rename `received.wav` temporarily and launch: the window opens (F8).
-- [ ] **Step 5: Commit** `refactor: Sounds class; app starts without audio`
+- [x] **Step 1: Write the failing tests:** `test_missing_files_load_false_and_play_is_noop` (an empty `tmp_path` gives `load() is False`, and `play("received")` doesn't raise); `test_loads_repo_sounds` (`Sounds(SOUND_DIR).load()` is True, or skip if the mixer can't open an audio device).
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.** Any `pygame.error` or `FileNotFoundError` in `load()` prints one warning and returns False.
+- [x] **Step 4: Run.** Expected: PASS. Then rename `received.wav` temporarily and launch: the window opens (F8).
+- [x] **Step 5: Commit** `refactor: Sounds class; app starts without audio`
+
+> **Done:** `b691218`. 30 tests passing. F7 (received messages played the "sent" sound) was fixed here instead of Task 7: "received" plays in the server's message handler and "sent" only after a successful send. F8 is fixed: the app opens without audio. The temporary module-level `sounds` object is removed in Task 7.
 
 ### Task 5: `history.py` and `widgets.py`
 
