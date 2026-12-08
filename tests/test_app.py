@@ -253,9 +253,10 @@ def test_main_frame_contains_all_ui(app, tk_root):
             yield from walk(child)
 
     lock_frame = app.lock._frame  # the lock screen sits beside main_frame, in the same cell
+    outside = (app.main_frame, lock_frame, app.menubar)  # plus the Help menu bar
     stray = [str(w) for w in walk(tk_root)
-             if w not in (app.main_frame, lock_frame) and not str(w).startswith(prefix)
-             and not str(w).startswith(str(lock_frame) + ".")]
+             if w not in outside and not str(w).startswith(prefix)
+             and not any(str(w).startswith(str(o) + ".") for o in outside[1:])]
     assert stray == []
     info = app.main_frame.grid_info()
     assert (int(info["row"]), int(info["column"])) == (0, 0)

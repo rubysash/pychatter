@@ -84,6 +84,10 @@ python -m ruff check .
 
 ## Windows Firewall
 
+In the app, **Help > Windows Firewall Setup…** builds these commands for you: type the
+other computer's IP (your listen port is filled in) and use **Copy Allow Command** /
+**Copy Remove Command**, then paste into an elevated Command Prompt or PowerShell.
+
 Your server listens on TCP port 6443 by default ("Your Server" > Listen Port). To let a
 specific machine reach it, add an inbound allow rule from an **elevated** (Run as
 administrator) Command Prompt or PowerShell. This example only allows `192.168.1.100`:

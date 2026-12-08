@@ -6,10 +6,11 @@ from tkinter import messagebox, ttk
 
 import ttkbootstrap as tb
 
-from chatter.config import APP_TITLE, WHITE
+from chatter.config import APP_TITLE, DEFAULT_PORT, WHITE
 from chatter.connection_form import ConnectionForm
 from chatter.connection_list import ConnectionList
 from chatter.connections import Connections
+from chatter.firewall_help import FirewallHelpDialog, install_help_menu, parse_port
 from chatter.lock_screen import LockScreen
 from chatter.lock_settings import LockSettingsDialog
 from chatter.log_view import LogView
@@ -44,6 +45,7 @@ class ChatApp:
         self.server = ChatServer(self.events.received, self.events.server_error)
         self.flasher = TitleFlasher(root, APP_TITLE)
         self._lock_settings: LockSettingsDialog | None = None
+        self._firewall_help: FirewallHelpDialog | None = None
         self.connections = Connections(
             store, on_deleted=lambda: self.select_log_filter(self.connection_list.selected()),
             on_recolored=self._on_connection_recolored, is_locked=lambda: self.lock.is_locked)
@@ -76,8 +78,9 @@ class ChatApp:
         self._build_log_panel(frame)
         self._build_server_group(frame)
         self._build_connection_group(frame)
-        # Unlocked until main() calls lock.start(); locking closes Lock Settings.
-        self.lock = LockScreen(root, frame, self.store, on_lock=self._close_lock_settings)
+        # Unlocked until main() calls lock.start(); locking closes the dialogs.
+        self.lock = LockScreen(root, frame, self.store, on_lock=self._close_dialogs)
+        self.menubar = install_help_menu(root, self.open_firewall_help)
         self._bind_keys()
 
     def _build_connections_panel(self, frame: ttk.Frame) -> None:
@@ -139,11 +142,21 @@ class ChatApp:
         self._lock_settings.lift()
         return self._lock_settings
 
-    def _close_lock_settings(self) -> None:
-        """on_lock: the dialog must not stay open over the lock screen."""
-        if self._lock_settings is not None and self._lock_settings.winfo_exists():
-            self._lock_settings.destroy()
-        self._lock_settings = None
+    def open_firewall_help(self) -> FirewallHelpDialog:
+        """Help > Windows Firewall Setup…, prefilled with your listen port."""
+        if self._firewall_help is None or not self._firewall_help.winfo_exists():
+            panel = self.server_panel
+            port = panel.port or parse_port(panel.port_entry.get().strip()) or DEFAULT_PORT
+            self._firewall_help = FirewallHelpDialog(self.root, port)
+        self._firewall_help.lift()
+        return self._firewall_help
+
+    def _close_dialogs(self) -> None:
+        """on_lock: no dialog stays open over the lock screen."""
+        for dialog in (self._lock_settings, self._firewall_help):
+            if dialog is not None and dialog.winfo_exists():
+                dialog.destroy()
+        self._lock_settings = self._firewall_help = None
 
     # Sending and receiving
     def send(self, text: str) -> bool:
@@ -281,8 +294,9 @@ class ChatApp:
             if kind != "server_error" and (problem := self._save(payload)):
                 print(problem, file=sys.stderr)
         try:
-            self._close_lock_settings()
+            self._close_dialogs()
             self.lock.stop()
+            self.root.config(menu="")
             for job in (self._drain_job, self._poll_job):
                 if job is not None:
                     self.root.after_cancel(job)

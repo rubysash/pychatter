@@ -244,3 +244,14 @@ def test_constructing_app_keeps_a_withdrawn_window_withdrawn(tk_root, store, dia
         assert tk_root.state() == "withdrawn"  # main() deiconifies only now
     finally:
         _close(app, tk_root)
+
+
+def test_firewall_help_uses_listen_port_and_closes_on_lock(unlocked, tk_root):
+    unlocked.server_panel.port_entry.delete(0, "end")
+    unlocked.server_panel.port_entry.insert(0, "7123")
+    dialog = unlocked.open_firewall_help()
+    dialog.withdraw()
+    assert dialog.port_entry.get() == "7123"
+    assert unlocked.open_firewall_help() is dialog  # one at a time
+    unlocked.lock.lock()
+    assert not dialog.winfo_exists()
