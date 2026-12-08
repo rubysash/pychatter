@@ -6,33 +6,30 @@ from tkinter import messagebox
 import sqlite3
 import queue
 import datetime
-import time
 
 import ttkbootstrap as tb
-import pygame
 
 
 # Import the config file
 from chatter.config import (
-    APP_TITLE, CONNECTION_COLORS, DB_PATH, DEFAULT_PORT, LOG_BG, UI_COLORS,
+    APP_TITLE, CONNECTION_COLORS, DB_PATH, DEFAULT_PORT, LOG_BG, SOUND_DIR, UI_COLORS,
 )
 from chatter.colors import (
     color_name_for, color_option_label, is_readable, is_valid_hex, next_unused_color,
 )
 from chatter import network
+from chatter.sound import Sounds
 from chatter.storage import ChatStore, Message
 
 
 # Storage (Task 7 removes this module-level instance)
 store = ChatStore(DB_PATH)
+# Sounds (Task 7 removes this module-level instance)
+sounds = Sounds(SOUND_DIR)
 
 # Global variables for message history
 message_history = []
 history_index = -1  # Tracks the position in the history
-
-# for sound
-last_sound_time = 0  # Tracks the last time a sound was played
-sound_effects = {}
 
 # Log Polling
 latest_log_timestamp = None
@@ -130,6 +127,7 @@ def send_message(ip, port, message, log_callback):
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_callback(f"[{timestamp}] {ip}:{port}: {message}")
         save_message(timestamp, ip, port, message, "out", "success")
+        sounds.play("sent")
     except OSError as e:
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_callback(f"[{timestamp}] Failed to send message to {ip}:{port}. Error: {e}")
@@ -141,6 +139,7 @@ def make_server(message_queue, log_callback):
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_callback(f"[{timestamp}] {ip}:{port}: {text}")
         save_message(timestamp, ip, port, text, "in")
+        sounds.play("received")
         # Never block on the queue: a blocking put() hung handlers after the 10th message.
         try:
             message_queue.put_nowait((timestamp, ip, port, text))
@@ -299,25 +298,11 @@ def make_links_clickable(log_text):
         start = end_index
 
 def log_callback(log_text, message):
-    """
-    Log callback with distinct sounds for sent and received messages.
-    No sounds for server messages or errors.
-    """
+    """Append a line to the log text widget and flash the title."""
     log_text["state"] = "normal"
     log_text.insert("end", message + "\n")
     log_text["state"] = "disabled"
     log_text.see("end")
-    
-    # Skip sounds for server messages and errors
-    if message.startswith("Server") or "Failed to send message" in message:
-        pass
-    # Check if this is an actual message with timestamp
-    elif "[" in message and "]" in message:
-        # Check if it's a sent message (they end with the actual message text)
-        # or a received message (they end with the IP:port)
-        is_sent = not bool(re.search(r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+$', message))
-        play_notification('sent' if is_sent else 'received')
-    
     start_flashing_title()
 
 
@@ -409,111 +394,6 @@ def fetch_and_display_logs(
     log_text["state"] = "disabled"
     log_text.see("end")
 
-
-# Sound System
-def play_background_music(music_file, volume=0.5, loop=True):
-    """
-    Play background music (separate from sound effects).
-    
-    :param music_file: Path to music file
-    :param volume: Volume level (0.0 to 1.0)
-    :param loop: Whether to loop the music
-    """
-    try:
-        if pygame.mixer.get_init():
-            pygame.mixer.music.load(music_file)
-            pygame.mixer.music.set_volume(volume)
-            pygame.mixer.music.play(-1 if loop else 0)
-    except Exception as e:
-        print(f"Error playing background music: {e}")
-
-def stop_background_music():
-    """Stop any playing background music."""
-    if pygame.mixer.get_init() and pygame.mixer.music.get_busy():
-        pygame.mixer.music.stop()
-
-def set_volume(volume, channel=None):
-    """
-    Set volume for specific channel or all channels.
-    
-    :param volume: Volume level (0.0 to 1.0)
-    :param channel: Channel number or None for all channels
-    """
-    if pygame.mixer.get_init():
-        if channel is None:
-            # Set volume for all channels
-            for i in range(pygame.mixer.get_num_channels()):
-                pygame.mixer.Channel(i).set_volume(volume)
-        else:
-            # Set volume for specific channel
-            pygame.mixer.Channel(channel).set_volume(volume)
-
-def init_sound():
-    """
-    Initialize the pygame mixer with optimal settings and load sent/received sounds.
-    Returns True if initialization successful, False otherwise.
-    """
-    global sound_effects  # Explicitly use the global dictionary
-    try:
-        pygame.mixer.init(
-            frequency=44100,    # Standard CD quality
-            size=-16,          # 16-bit sound
-            channels=2,        # Stereo
-            buffer=512        # Smaller buffer for better responsiveness
-        )
-        
-        # Set up multiple channels for different sound types
-        pygame.mixer.set_num_channels(8)  # Allow up to 8 simultaneous sounds
-        
-        # Pre-load both notification sounds
-        try:
-            sound_effects['sent'] = pygame.mixer.Sound("sent.wav")
-            sound_effects['received'] = pygame.mixer.Sound("received.wav")
-            
-            # Set their volumes (can be adjusted as needed)
-            sound_effects['sent'].set_volume(0.3)
-            sound_effects['received'].set_volume(0.3)
-            
-            print("Notification sounds loaded successfully")
-        except Exception as e:
-            print(f"Error loading notification sounds: {e}")
-            return False
-            
-        return True
-    except Exception as e:
-        print(f"Error initializing sound system: {e}")
-        return False
-
-def play_notification(sound_type='received', cooldown=0.1):
-    """
-    Play either sent or received notification sound.
-    
-    :param sound_type: Type of sound to play ('sent' or 'received')
-    :param cooldown: Minimum time between sounds
-    """
-    global last_sound_time, sound_effects
-    now = time.time()
-    
-    if now - last_sound_time < cooldown:
-        return
-    
-    try:
-        if pygame.mixer.get_init() and sound_type in sound_effects:
-            sound_effects[sound_type].play()
-            last_sound_time = now
-    except Exception as e:
-        print(f"Error playing {sound_type} sound: {e}")
-
-def cleanup_sound():
-    """Clean up sound system resources."""
-    global sound_effects
-    try:
-        # Clear the sound effects dictionary
-        sound_effects.clear()
-        pygame.mixer.quit()
-        print("Sound system cleaned up successfully")
-    except Exception as e:
-        print(f"Error cleaning up sound system: {e}")
 
 # Message History
 def get_message_text(message_entry):
@@ -1006,14 +886,11 @@ if __name__ == "__main__":
     try:
         store.init_schema()
         ensure_connection_colors()
-        if init_sound():
-            # Optional: Start background music
-            # play_background_music("background.mp3", volume=0.3)
-            
-            message_queue = queue.Queue(maxsize=10)
-            app = create_gui()
-            app.mainloop()
+        sounds.load()  # the app runs without sound if this fails
+        message_queue = queue.Queue(maxsize=10)
+        app = create_gui()
+        app.mainloop()
     except Exception as e:
         print(f"Unhandled exception: {e}")
     finally:
-        cleanup_sound()
+        sounds.close()
