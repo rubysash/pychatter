@@ -63,6 +63,9 @@
 - **R6:** Ruff excludes `tools/` (`extend-exclude = ["tools"]`).
 - **R7** (added during Task 3): pytest runs with `addopts = "--capture=sys"` in `pyproject.toml`, because fd-level capture intermittently breaks Tcl init on Windows. Task 8 adds ruff config to the existing file.
 - **R8** (added during Task 3): `pychatter.py` keeps CRLF line endings; new files use LF.
+- **R9** (Task 5): `MessageInput` owns the input row (Text, scrollbar, Send, hint) and exposes `submit()`. `on_send` returning False keeps the text.
+- **R10** (Task 6): `LogView.limit` (default 100) becomes 500 when the scrollbar is released near the top and calls `on_need_more()`. Callers query with `log_view.limit` and reset it to 100 when the filter changes.
+- **Testing note** (Task 5): `tk_root` is session-scoped. Tests must clean up any root bindings, grid configuration and `after()` callbacks they create.
 
 ## Target Layout
 
@@ -194,17 +197,19 @@ tools/                  db_dumper.py, db_manager.py, make_wavs.py, sound_presets
   - `class ConnectionDropdown(tk.OptionMenu)` with `(parent)`, `variable: tk.StringVar`, `set_connections(conns: list[Connection]) -> None` (keeps the current value if it still exists, otherwise resets to `"Select Connection"`) and `selected() -> tuple[str, int] | None`. Its text color follows the selected connection.
   - `class MessageInput(ttk.Frame)` with `(parent, on_send: Callable[[str], None])`, `text: str` property, `clear()` and `focus()`. Enter calls `on_send(text)` and returns `"break"`; Shift+Enter inserts a newline; Up on the first line and Down on the last line move through `MessageHistory`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_history_navigation`: after `add("a"); add("b")`, the calls go `previous()=="b"`, `previous()=="a"`, `previous()=="a"`, `next()=="b"`, `next()==""`.
   - `test_enter_sends_and_shift_enter_newlines(tk_root)`: deiconify and `focus_force()` (key events need a mapped, focused window), type `"a"`, Shift+Return, `"b"`, Return; `on_send` was called with `"a\nb"`.
   - `test_enter_does_not_reach_window_binding(tk_root)`: with `tk_root.bind("<Return>", record)`, Return in `MessageInput` leaves `record` empty.
   - `test_dropdown_selected_and_color(tk_root)`: after `set_connections([...])` and `variable.set("1.2.3.4:6443")`, `selected() == ("1.2.3.4", 6443)` and `cget("fg")` is that connection's color.
   - `test_dropdown_resets_when_selection_deleted(tk_root)`.
   - `test_color_picker_shows_name_in_color(tk_root)`: with the variable set to `"#79C0FF"`, the text is `"■ Sky"` and `fg` is `"#79C0FF"`.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Port today's widget code, including the "configure the background after construction" workaround for ttkbootstrap's restyling.
-- [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `refactor: extract MessageHistory and widget classes`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.** Port today's widget code, including the "configure the background after construction" workaround for ttkbootstrap's restyling.
+- [x] **Step 4: Run.** Expected: PASS.
+- [x] **Step 5: Commit** `refactor: extract MessageHistory and widget classes`
+
+> **Done:** `6202463`, `08af0fa`. 40 tests passing. Ruling R1's fallback was triggered: `tk_root` is session-scoped with per-test cleanup, because ttkbootstrap's Style singleton breaks when windows are created and destroyed repeatedly. Ruling R9: `MessageInput` owns the whole input row and `submit()`. A refused send (`on_send` returns False, e.g. no recipient selected) keeps the text, as v1.1.0 did; review caught that this wasn't implemented at first.
 
 ### Task 6: `log_view.py`
 
