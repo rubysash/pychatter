@@ -15,7 +15,9 @@ import pygame
 
 
 # Import the config file
-from config import AVAILABLE_COLORS, COLOR_MAPPINGS, DEFAULT_PORT
+from config import (
+    APP_TITLE, CONNECTION_COLORS, DEFAULT_PORT, LOG_BG, UI_COLORS, WCAG_AA, WCAG_AAA,
+)
 
 
 # Global variables for message history
@@ -47,84 +49,108 @@ def fetch_connection_colors():
     conn.close()
     return connection_colors
 
-def assign_color(item):
+def relative_luminance(hex_color):
+    """WCAG 2.x relative luminance of a #RRGGBB color."""
+    h = hex_color.lstrip("#")
+    channels = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+def contrast_ratio(fg, bg=LOG_BG):
+    """WCAG 2.x contrast ratio between two #RRGGBB colors (1.0 - 21.0)."""
+    lighter, darker = sorted((relative_luminance(fg), relative_luminance(bg)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+def is_valid_hex(color):
+    return bool(color) and re.fullmatch(r"#[0-9a-fA-F]{6}", color) is not None
+
+def color_option_label(name, hex_color):
+    """Menu label for a palette color, showing its WCAG contrast rating."""
+    ratio = contrast_ratio(hex_color)
+    level = "AAA" if ratio >= WCAG_AAA else "AA"
+    return f"{name}  ({ratio:.1f}:1 {level})"
+
+def color_name_for(hex_color):
+    for name, value in CONNECTION_COLORS.items():
+        if value.lower() == (hex_color or "").lower():
+            return name
+    return hex_color
+
+def next_unused_color():
+    """Return the hex of the first palette color no saved connection uses yet."""
+    used = {(color or "").lower() for _, _, color in get_connections()}
+    for value in CONNECTION_COLORS.values():
+        if value.lower() not in used:
+            return value
+    # Everything is taken: cycle through the palette
+    palette = list(CONNECTION_COLORS.values())
+    return palette[len(used) % len(palette)]
+
+def ensure_connection_colors():
     """
-    Assign a color from available colors based on the hash of the item.
+    Make sure every saved connection has a readable color. Connections with no
+    color, a legacy color name, or a color below WCAG AA contrast on the log
+    background are given the next unused palette color.
     """
-    index = hash(item) % len(AVAILABLE_COLORS)
-    return AVAILABLE_COLORS[index]
+    for ip, port, color in get_connections():
+        if is_valid_hex(color) and contrast_ratio(color) >= WCAG_AA:
+            continue
+        save_connection(ip, port, next_unused_color())
 
 def setup_color_menu(connections_listbox, log_text, current_log_label, custom_dropdown):
     """
-    Set up a right-click context menu on the connections listbox for selecting colors.
-    Uses centralized color configuration from config.py.
+    Set up a right-click context menu on the connections listbox for choosing
+    a connection's color from the WCAG palette.
     """
-    # Create the color menu
     color_menu = tk.Menu(connections_listbox, tearoff=0)
-    for color in AVAILABLE_COLORS:
+    for name, hex_color in CONNECTION_COLORS.items():
         color_menu.add_command(
-            label=color,
-            command=lambda c=color: assign_color_to_selected(c, connections_listbox, log_text, current_log_label, custom_dropdown)
+            label=color_option_label(name, hex_color),
+            foreground=hex_color,
+            background=LOG_BG,
+            command=lambda c=hex_color: assign_color_to_selected(c, connections_listbox, log_text, current_log_label, custom_dropdown)
         )
 
-    # Bind right-click to show the color menu
     connections_listbox.bind("<Button-3>", lambda e: show_color_menu(e, connections_listbox, color_menu))
 
 def show_color_menu(event, connections_listbox, menu):
     """
-    Display the context menu at the cursor position.
+    Select the connection under the cursor and show the color menu for it.
     """
-    # Clear and select the current item
-    selection = connections_listbox.curselection()
-    if selection:
-        connections_listbox.selection_clear(0, "end")
-        connections_listbox.selection_set(selection[0])
-
-        # Post the menu at the cursor position
-        try:
-            menu.post(event.x_root, event.y_root)
-        except Exception as e:
-            print(f"Error displaying menu: {e}")
-    else:
-        print("No selection to assign color.")  # Debugging message for no selection
-
-    # Ensure menu unposts after selection
-    menu.bind("<FocusOut>", lambda e: menu.unpost())
+    index = listbox_index_at(connections_listbox, event.y)
+    if index is None:
+        return
+    connections_listbox.selection_clear(0, "end")
+    connections_listbox.selection_set(index)
+    connections_listbox.event_generate("<<ListboxSelect>>")
+    try:
+        menu.tk_popup(event.x_root, event.y_root)
+    finally:
+        menu.grab_release()
 
 def assign_color_to_selected(color, connections_listbox, log_text, current_log_label, custom_dropdown=None):
     """
     Assign the selected color to the selected connection and refresh views immediately.
     """
-    selection = connections_listbox.curselection()
-    if selection:
-        selected_index = selection[0]  # Get the current selection index
-        selected_connection = connections_listbox.get(selected_index)
-        ip, port = selected_connection.split(":")
-        save_connection(ip, int(port), color)  # Save the color to the database
+    log_filter = current_log_filter(connections_listbox)
+    if log_filter == ALL_MESSAGES:
+        return
+    ip, port = log_filter.split(":")
+    save_connection(ip, int(port), color)
 
-        # Refresh the listbox and dropdown menu
-        refresh_connections(connections_listbox, custom_dropdown)
-
-        # Update the log text with new color settings
-        connection_colors = fetch_connection_colors()
-        initialize_color_tags(log_text)
-        fetch_and_display_logs(log_text, connection_colors, selected_connection)
-
-        # Reselect the previously selected item in the listbox
-        connections_listbox.selection_set(selected_index)
-    else:
-        print("No connection selected to assign color.")  # Debugging message for no selection
+    # Update everything that shows this connection's color at once:
+    # the list (selection kept), the Send To dropdown, the "Logs for" heading and the chat.
+    refresh_connections(connections_listbox, custom_dropdown)
+    update_log_label(current_log_label, log_filter)
+    initialize_color_tags(log_text)
+    fetch_and_display_logs(log_text, fetch_connection_colors(), log_filter)
 
 def initialize_color_tags(log_text):
     """
-    Predefine color tags in the Text widget for all colors using hex codes.
-    Ensures compatibility with ttkbootstrap themes and tkinter.
+    Predefine a text tag for every palette color.
     """
-    for color_name, color_hex in COLOR_MAPPINGS.items():
-        try:
-            log_text.tag_configure(color_hex, foreground=color_hex)  # Use hex code directly
-        except tk.TclError as e:
-            print(f"Error configuring color tag for hex '{color_hex}': {e}")
+    for color_hex in CONNECTION_COLORS.values():
+        log_text.tag_configure(color_hex, foreground=color_hex)
 
     # Ensure "white bold" tag for outgoing messages
     if "white bold" not in log_text.tag_names():
@@ -184,7 +210,7 @@ def send_message(ip, port, message, log_callback):
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client_socket:
             client_socket.connect((ip, port))
-            client_socket.sendall(message.encode())
+            client_socket.sendall(message.encode("utf-8"))
             timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             log_callback(f"[{timestamp}] {ip}:{port}: {message}")
             save_message(timestamp, ip, port, message, delivery_status="success")
@@ -262,12 +288,26 @@ def start_server(listen_port, message_queue, log_callback):
         Receives data, logs the message, and saves it to the database.
         """
         try:
-            data = conn.recv(1024).decode()
+            # Read until the sender closes the socket (senders close right after
+            # sendall), so long multiline messages are not cut off at 1024 bytes.
+            conn.settimeout(10.0)
+            chunks = []
+            while True:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            data = b"".join(chunks).decode("utf-8", errors="replace")
             if data:
                 timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 log_callback(f"[{timestamp}] {addr[0]}:{addr[1]}: {data}")
-                message_queue.put((timestamp, addr[0], addr[1], data))
+                # Save first, and never block on the queue: nothing consumes it yet,
+                # so a blocking put() hung every handler after the 10th message.
                 save_message(timestamp, addr[0], addr[1], data)
+                try:
+                    message_queue.put_nowait((timestamp, addr[0], addr[1], data))
+                except queue.Full:
+                    pass
         except Exception as e:
             log_callback(f"Error handling client {addr}: {e}")
         finally:
@@ -334,8 +374,9 @@ def save_connection(ip, port, color=None):
     Save or update a connection's details in the database.
     Ensures each combination of ip:port is unique, and updates the color if necessary.
     """
-    if not color.startswith("#"):
-        color = COLOR_MAPPINGS.get(color, "#FFFFFF")  # Fallback to white if invalid
+    if not is_valid_hex(color):
+        # Accept a palette name; otherwise pick the next unused palette color
+        color = CONNECTION_COLORS.get(color) or next_unused_color()
     conn = sqlite3.connect("chat_app.db")
     cursor = conn.cursor()
     try:
@@ -344,6 +385,15 @@ def save_connection(ip, port, color=None):
         conn.commit()
     except sqlite3.Error as e:
         messagebox.showerror("Database Error", f"Failed to save connection: {e}")
+    finally:
+        conn.close()
+
+def delete_connection(ip, port):
+    """Remove a saved connection. Its message history is left in place."""
+    conn = sqlite3.connect("chat_app.db")
+    try:
+        conn.execute("DELETE FROM connections WHERE ip = ? AND port = ?", (ip, port))
+        conn.commit()
     finally:
         conn.close()
 
@@ -356,9 +406,9 @@ def flash_title(app, state=True):
     Blink the application title bar text to alert the user.
     """
     if app.focus_get():  # Stop flashing if the app regains focus
-        app.title("Chat Application")
+        app.title(APP_TITLE)
         return
-    app.title("New Message!" if state else "Chat Application")
+    app.title("New Message!" if state else APP_TITLE)
     app.after(500, lambda: flash_title(app, not state))
 
 def flash_taskbar(hwnd, count=5):
@@ -413,7 +463,7 @@ def stop_flashing_on_focus(event=None):
     """
     Stop flashing and reset the title when the app regains focus.
     """
-    app.title("Chat Application")  # Reset title to default
+    app.title(APP_TITLE)  # Reset title to default
 
 def make_links_clickable(log_text):
     """
@@ -477,12 +527,11 @@ def log_callback(log_text, message):
 
 
 def clear_logs(connections_listbox, log_text, current_log_label):
-    selection = connections_listbox.curselection()
-    if not selection:
-        messagebox.showerror("Error", "No connection selected to clear logs.")
+    ip_port = current_log_filter(connections_listbox)
+    if ip_port == ALL_MESSAGES:
+        messagebox.showerror("Error", "Select a connection in the list to delete its logs.")
         return
 
-    ip_port = connections_listbox.get(selection[0])
     ip, _ = ip_port.split(":")  # Extract only the IP
     response = messagebox.askyesno("Confirm Delete", f"Are you sure you want to delete all logs for {ip}?")
     if response:
@@ -518,13 +567,7 @@ def poll_logs(connections_listbox, log_text, current_log_label, freeze_logs):
     connection_colors = fetch_connection_colors()  # Fetch connection colors
     initialize_color_tags(log_text)  # Initialize color tags
 
-    selection = connections_listbox.curselection()
-    if not selection:
-        log_text.after(1000, lambda: poll_logs(connections_listbox, log_text, current_log_label, freeze_logs))
-        return
-
-    selected_ip_port = connections_listbox.get(selection[0])
-    fetch_and_display_logs(log_text, connection_colors, selected_ip_port)
+    fetch_and_display_logs(log_text, connection_colors, current_log_filter(connections_listbox))
 
     log_text.after(1000, lambda: poll_logs(connections_listbox, log_text, current_log_label, freeze_logs))
 
@@ -598,8 +641,8 @@ def fetch_and_display_logs(
     for timestamp, msg_ip, msg_port, message, delivery_status in logs:
         msg_port = int(msg_port)
         connection_key = f"{msg_ip}:{msg_port}"
-        color = connection_colors.get(connection_key, None) or base_ip_colors.get(msg_ip, "white")
-        resolved_color = COLOR_MAPPINGS.get(color, color)
+        color = connection_colors.get(connection_key) or base_ip_colors.get(msg_ip)
+        resolved_color = color if is_valid_hex(color) else CONNECTION_COLORS.get(color, "#FFFFFF")
 
         if resolved_color not in log_text.tag_names():
             log_text.tag_configure(resolved_color, foreground=resolved_color)
@@ -727,9 +770,16 @@ def cleanup_sound():
         print(f"Error cleaning up sound system: {e}")
 
 # Message History
+def get_message_text(message_entry):
+    return message_entry.get("1.0", "end-1c")
+
+def set_message_text(message_entry, text):
+    message_entry.delete("1.0", "end")
+    message_entry.insert("1.0", text)
+
 def send_and_clear(ip_dropdown, message_entry, log_text):
     global history_index
-    message = message_entry.get()
+    message = get_message_text(message_entry).rstrip("\n")
     if not message.strip():  # Skip sending empty messages
         return
 
@@ -739,7 +789,7 @@ def send_and_clear(ip_dropdown, message_entry, log_text):
         ip, port = dropdown_value.split(":")
         port = int(port)
     except ValueError:
-        messagebox.showerror("Error", "Invalid connection selected.")
+        messagebox.showerror("Error", "Choose who to send to under \"Their Connection\" first.")
         return
 
     # Send the message
@@ -752,123 +802,209 @@ def send_and_clear(ip_dropdown, message_entry, log_text):
     history_index = len(message_history)  # Reset to allow new input
 
     # Clear the entry and reset focus
-    message_entry.delete(0, tk.END)
+    message_entry.delete("1.0", "end")
     message_entry.focus()
 
 def navigate_history(event, message_entry):
+    """
+    Up on the first line / Down on the last line recalls message history.
+    Anywhere else the arrow keys move the cursor as normal.
+    """
     global history_index
     if not message_history:
-        return  # No history to navigate
+        return None
+
+    cursor_line = int(message_entry.index("insert").split(".")[0])
+    last_line = int(message_entry.index("end-1c").split(".")[0])
+    if event.keysym == "Up" and cursor_line != 1:
+        return None
+    if event.keysym == "Down" and cursor_line != last_line:
+        return None
 
     if event.keysym == "Up":
         history_index = max(0, history_index - 1)
     elif event.keysym == "Down":
         history_index = min(len(message_history), history_index + 1)
 
-    # Update the message entry if within bounds
     if 0 <= history_index < len(message_history):
-        message_entry.delete(0, tk.END)
-        message_entry.insert(0, message_history[history_index])
+        set_message_text(message_entry, message_history[history_index])
     elif history_index == len(message_history):  # Reset for new input
-        message_entry.delete(0, tk.END)
+        message_entry.delete("1.0", "end")
+    return "break"
 
 
 
 # Connection Management
-def add_connection(ip_entry, port_entry, connections_listbox, ip_dropdown):
-    ip, port = ip_entry.get(), port_entry.get()
-    if ip and port:
-        try:
-            port = int(port)
-            # Assign a default color if none is provided
-            default_color = assign_color(f"{ip}:{port}")
-            save_connection(ip, port, default_color)
-            refresh_connections(connections_listbox, ip_dropdown)
-            messagebox.showinfo("Success", f"Connection {ip}:{port} added successfully.")
-        except ValueError:
-            messagebox.showerror("Error", "Port must be a number")
-        except sqlite3.IntegrityError as e:
-            messagebox.showerror("Error", f"Failed to add connection: {e}")
+def add_connection(ip_entry, port_entry, color_var, connections_listbox, ip_dropdown, selected_connection):
+    ip, port = ip_entry.get().strip(), port_entry.get().strip()
+    if not (ip and port):
+        messagebox.showerror("Error", "Enter both an IP and a port.")
+        return
+    try:
+        port = int(port)
+    except ValueError:
+        messagebox.showerror("Error", "Port must be a number")
+        return
+    try:
+        save_connection(ip, port, color_var.get())
+    except sqlite3.IntegrityError as e:
+        messagebox.showerror("Error", f"Failed to add connection: {e}")
+        return
+
+    refresh_connections(connections_listbox, ip_dropdown, selected_connection)
+    selected_connection.set(f"{ip}:{port}")  # Ready to send to the new connection
+    ip_entry.delete(0, "end")
+    port_entry.delete(0, "end")
+    color_var.set(next_unused_color())  # Suggest a fresh color for the next one
+    messagebox.showinfo("Success", f"Connection {ip}:{port} added successfully.")
+
+def create_color_picker(parent, color_var):
+    """
+    A menubutton listing the WCAG palette. color_var holds the chosen hex value;
+    the button shows the color's name drawn in that color.
+    """
+    picker = tk.Menubutton(parent, relief="raised", width=12, anchor="w")
+    # Configure after creation: ttkbootstrap restyles tk widgets in the constructor,
+    # which would replace this background with the theme's blue and hurt contrast.
+    picker.configure(bg=LOG_BG, activebackground=LOG_BG, highlightthickness=0)
+    menu = tk.Menu(picker, tearoff=0, bg=LOG_BG)
+    picker["menu"] = menu
+    for name, hex_color in CONNECTION_COLORS.items():
+        menu.add_command(
+            label=color_option_label(name, hex_color),
+            foreground=hex_color,
+            activeforeground=hex_color,
+            command=lambda c=hex_color: color_var.set(c),
+        )
+
+    def update_picker(*_):
+        hex_color = color_var.get()
+        picker.config(text=f"■ {color_name_for(hex_color)}", fg=hex_color, activeforeground=hex_color)
+
+    color_var.trace_add("write", update_picker)
+    update_picker()
+    return picker
 
 def create_custom_dropdown(parent, connections):
     """
-    Create a custom dropdown menu with colored items for saved connections.
+    Create a dropdown of saved connections, each drawn in its own color.
+    The dropdown's text takes on the color of the selected connection.
     """
-    selected_connection = tk.StringVar(parent)  # Variable to track the selected item
+    selected_connection = tk.StringVar(parent)
     default_text = "Select Connection"
-    selected_connection.set(default_text)  # Default value
+    selected_connection.set(default_text)
 
-    # Ensure there is at least one option (the default placeholder)
-    if not connections:
-        connections = [(default_text, "#000000")]  # Add a default option with black text color
+    dropdown_menu = tk.OptionMenu(parent, selected_connection, default_text)
+    dropdown_menu.config(bg=LOG_BG, activebackground=LOG_BG, highlightthickness=0, anchor="w")
+    dropdown_menu["menu"].config(bg=LOG_BG)
+    dropdown_menu["menu"].delete(0, "end")
 
-    # Create the OptionMenu widget
-    dropdown_menu = tk.OptionMenu(parent, selected_connection, *[conn[0] for conn in connections])
-    dropdown_menu["menu"].delete(0, "end")  # Clear default menu items
-
-    # Populate dropdown with colored connections or a default placeholder
     for conn, color in connections:
         dropdown_menu["menu"].add_command(
             label=conn,
-            command=lambda c=conn: selected_connection.set(c),  # Update the StringVar directly
-            foreground=color if color.startswith("#") else "#000000"  # Default to black if invalid
+            command=lambda c=conn: selected_connection.set(c),
+            foreground=color if is_valid_hex(color) else "#FFFFFF",
         )
+
+    def update_dropdown_color(*_):
+        color = fetch_connection_colors().get(selected_connection.get(), "#FFFFFF")
+        dropdown_menu.config(fg=color, activeforeground=color)
+
+    selected_connection.trace_add("write", update_dropdown_color)
+    update_dropdown_color()
 
     return dropdown_menu, selected_connection
 
+ALL_MESSAGES = "All Messages"
+
+def current_log_filter(connections_listbox):
+    """The selected connection ("ip:port"), or ALL_MESSAGES when nothing is selected."""
+    selection = connections_listbox.curselection()
+    return connections_listbox.get(selection[0]) if selection else ALL_MESSAGES
+
+def listbox_index_at(listbox, y):
+    """Index of the listbox row under y, or None if y is below the last row."""
+    index = listbox.nearest(y)
+    bbox = listbox.bbox(index) if index >= 0 else None
+    if not bbox or not (bbox[1] <= y < bbox[1] + bbox[3]):
+        return None
+    return index
+
+def update_log_label(current_log_label, log_filter):
+    """Show 'Logs for: ...' in the connection's color (white for all messages)."""
+    color = "#FFFFFF" if log_filter == ALL_MESSAGES else fetch_connection_colors().get(log_filter, "#FFFFFF")
+    current_log_label.config(text=f"Logs for: {log_filter}", foreground=color)
+
+def toggle_connection_selection(event, connections_listbox):
+    """
+    Clicking the selected connection again, or the empty space below the list,
+    clears the selection so the log shows all messages.
+    """
+    index = listbox_index_at(connections_listbox, event.y)
+    if index is None or connections_listbox.selection_includes(index):
+        connections_listbox.selection_clear(0, "end")
+        connections_listbox.event_generate("<<ListboxSelect>>")
+        return "break"
+    return None
+
 def on_connection_select(event, connections_listbox, log_text, current_log_label, custom_dropdown_var=None):
     """
-    Handles the selection of a connection or "All Messages" filter.
-    Updates the logs display based on the selected connection or displays all logs if "All Messages" is selected.
-    Updates the custom dropdown if provided.
+    Show logs for the selected connection (or all messages when none is selected)
+    and point the Send To dropdown at it.
     """
-    initialize_color_tags(log_text)  # Ensure tags are initialized
-    connection_colors = fetch_connection_colors()  # Fetch connection colors
+    initialize_color_tags(log_text)
+    log_filter = current_log_filter(connections_listbox)
+    update_log_label(current_log_label, log_filter)
 
-    selection = connections_listbox.curselection()
-    if selection:
-        selected_ip_port = connections_listbox.get(selection[0])
+    if custom_dropdown_var and log_filter != ALL_MESSAGES:
+        custom_dropdown_var.set(log_filter)
 
-        if selected_ip_port == "All Messages":
-            current_log_label.config(text="Logs for: All Messages")
-        else:
-            ip, port = selected_ip_port.split(":")
-            current_log_label.config(text=f"Logs for: {ip}:{port}")
+    fetch_and_display_logs(log_text, fetch_connection_colors(), log_filter)
 
-        # Update the custom dropdown variable if provided
-        if custom_dropdown_var:
-            custom_dropdown_var.set(selected_ip_port)  # Update the StringVar directly
+def remove_selected_connection(selected_connection, connections_listbox, custom_dropdown):
+    """Delete the connection shown in Send To, after confirming."""
+    target = selected_connection.get()
+    try:
+        ip, port = target.split(":")
+        port = int(port)
+    except ValueError:
+        messagebox.showerror("Error", "Choose a connection under \"Send To\" to delete.")
+        return
+    if not messagebox.askyesno(
+        "Delete Connection",
+        f"Delete {target} from your connections?\n\n"
+        "Its message history is kept; use Delete Logs to remove that too.",
+    ):
+        return
 
-        # Fetch and display logs
-        fetch_and_display_logs(log_text, connection_colors, selected_ip_port)
+    delete_connection(ip, port)
+    selected_connection.set("Select Connection")
+    refresh_connections(connections_listbox, custom_dropdown, selected_connection)
+    connections_listbox.event_generate("<<ListboxSelect>>")  # Re-sync heading and log
 
 def refresh_connections(connections_listbox, custom_dropdown=None, selected_connection=None):
     """
     Refresh the connections listbox and update the custom dropdown with saved connections and colors.
     """
-    # Fetch all connections with their colors
+    previous = current_log_filter(connections_listbox)
     connections = [(f"{ip}:{port}", color) for ip, port, color in get_connections()]
     connections_listbox.delete(0, "end")
 
-    # Add "All Messages" option
-    connections_listbox.insert("end", "All Messages")
-    connections_listbox.itemconfig(0, {"fg": "#FFFFFF"})  # Default white for "All Messages"
-
-    # Populate the listbox with connections and their assigned colors
-    for idx, (conn, color) in enumerate(connections, start=1):
+    # Populate the listbox with connections in their assigned colors
+    for idx, (conn, color) in enumerate(connections):
         connections_listbox.insert("end", conn)
-        if color.startswith("#"):  # Ensure the color is a valid hex
-            connections_listbox.itemconfig(idx, {"fg": color})
+        if is_valid_hex(color):
+            connections_listbox.itemconfig(idx, {"fg": color, "selectforeground": color})
+        if conn == previous:
+            connections_listbox.selection_set(idx)  # Keep the selection across refreshes
 
     # Update the custom dropdown if provided
     if custom_dropdown:
-        if selected_connection is not None:
-            set_selection = selected_connection.set
-        else:
-            # Fall back to the OptionMenu's own bound variable so callers
-            # that don't pass the StringVar still get working menu items.
-            var_name = str(custom_dropdown.cget("textvariable"))
-            set_selection = lambda value: custom_dropdown.setvar(var_name, value)
+        # Use the passed StringVar, or fall back to the OptionMenu's own bound
+        # variable so callers that don't pass it still get working menu items.
+        var_name = str(selected_connection) if selected_connection is not None \
+            else str(custom_dropdown.cget("textvariable"))
+        set_selection = lambda value: custom_dropdown.setvar(var_name, value)
 
         menu = custom_dropdown["menu"]
         menu.delete(0, "end")  # Clear previous menu items
@@ -876,8 +1012,11 @@ def refresh_connections(connections_listbox, custom_dropdown=None, selected_conn
             menu.add_command(
                 label=conn,
                 command=lambda c=conn: set_selection(c),  # Update the bound variable
-                foreground=color if color.startswith("#") else "#000000"
+                foreground=color if is_valid_hex(color) else "#FFFFFF"
             )
+
+        # Re-write the current value so the dropdown re-colors itself
+        set_selection(custom_dropdown.getvar(var_name))
 
 def bind_log_click(log_text, selected_connection, message_entry):
     """
@@ -930,139 +1069,175 @@ def bind_log_click(log_text, selected_connection, message_entry):
 # gui
 def create_gui():
     app = tb.Window(themename="darkly")
-    app.title("Chat Application")
+    app.title(APP_TITLE)
     app.geometry("1000x800")
+    app.minsize(820, 560)
 
     # Define styles for the server button
     style = ttk.Style()
-    style.configure("ServerStopped.TButton", background=COLOR_MAPPINGS["red"], foreground=COLOR_MAPPINGS["White"])
-    style.configure("ServerRunning.TButton", background=COLOR_MAPPINGS["green"], foreground=COLOR_MAPPINGS["White"])
+    style.configure("ServerStopped.TButton", background=UI_COLORS["server_stopped"], foreground="#FFFFFF")
+    style.configure("ServerRunning.TButton", background=UI_COLORS["server_running"], foreground="#FFFFFF")
 
-    # Frames
+    # Layout: two columns sharing rows, so both sides line up.
+    #   row 0: "Connections" heading      | "Logs for: ..." + log controls
+    #   row 1: connection list            | log + message input
+    #   row 2: "Your Server" group        | "Their Connection" group
+    left_header = ttk.Label(app, text="Connections", font=("Helvetica", 12, "bold"))
+    left_header.grid(row=0, column=0, padx=(10, 5), pady=(10, 5), sticky="w")
+    header_frame = ttk.Frame(app)
+    header_frame.grid(row=0, column=1, padx=(5, 10), pady=(10, 5), sticky="ew")
     left_frame = ttk.Frame(app)
-    left_frame.grid(row=0, column=0, padx=10, pady=10, sticky="ns")
+    left_frame.grid(row=1, column=0, padx=(10, 5), sticky="nsew")
     right_frame = ttk.Frame(app)
-    right_frame.grid(row=0, column=1, padx=10, pady=10, sticky="nsew")
-    input_frame = ttk.Frame(app)
-    input_frame.grid(row=1, column=0, columnspan=2, padx=10, pady=10, sticky="ew")
-    config_frame = ttk.Frame(app)
-    config_frame.grid(row=2, column=0, columnspan=2, padx=10, pady=10, sticky="ew")
+    right_frame.grid(row=1, column=1, padx=(5, 10), sticky="nsew")
+    server_group = ttk.Labelframe(app, text=" Your Server ", padding=10)
+    server_group.grid(row=2, column=0, padx=(10, 5), pady=10, sticky="nsew")
+    conn_group = ttk.Labelframe(app, text=" Their Connection ", padding=10)
+    conn_group.grid(row=2, column=1, padx=(5, 10), pady=10, sticky="nsew")
 
-    # Configure frames for dynamic resizing
-    app.grid_rowconfigure(0, weight=1)
+    app.grid_rowconfigure(1, weight=1)
     app.grid_columnconfigure(1, weight=1)
-    right_frame.grid_rowconfigure(1, weight=1)
-    right_frame.grid_columnconfigure(0, weight=1)
 
-    # Left Panel: Connections List
-    ttk.Label(left_frame, text="Connections", font=("Helvetica", 12, "bold")).grid(row=0, column=0, pady=5)
-    connections_listbox = tk.Listbox(left_frame, height=30, width=30)
-    connections_listbox.grid(row=1, column=0, sticky="nsew")
-    connections_listbox.config(exportselection=False)
-
-    # Make the left frame and its child components expandable
-    left_frame.grid_rowconfigure(1, weight=1)
+    # Left Panel: Connections List (no selection = all messages)
+    connections_listbox = tk.Listbox(left_frame, width=30, exportselection=False,
+                                     bg=LOG_BG, fg="#FFFFFF", selectbackground="#555555",
+                                     activestyle="none", highlightthickness=0)
+    connections_listbox.grid(row=0, column=0, sticky="nsew")
+    ttk.Label(left_frame, text="Click again to show all  ·  Right-click for color",
+              font=("Helvetica", 8)).grid(row=1, column=0, pady=(4, 0), sticky="w")
+    left_frame.grid_rowconfigure(0, weight=1)
     left_frame.grid_columnconfigure(0, weight=1)
 
-    # Right Panel: Log Area
-    current_log_label = ttk.Label(right_frame, text="Logs for: None", font=("Helvetica", 12, "bold"))
-    current_log_label.grid(row=0, column=0, padx=5, pady=5, sticky="w")
+    # Right Panel: header row holds "Logs for: ..." with the log controls beside it
+    right_frame.grid_rowconfigure(0, weight=1)
+    right_frame.grid_columnconfigure(0, weight=1)
 
-    log_text = tk.Text(right_frame, wrap="word", state="disabled")
+    current_log_label = ttk.Label(header_frame, text="Logs for: All Messages", font=("Helvetica", 12, "bold"))
+    current_log_label.pack(side="left", padx=(0, 15))
+
+    log_text = tk.Text(right_frame, wrap="word", state="disabled", bg=LOG_BG, fg="#FFFFFF",
+                       highlightthickness=0)
     log_scroll = ttk.Scrollbar(right_frame, orient="vertical", command=log_text.yview)
     log_text["yscrollcommand"] = log_scroll.set
-    log_text.grid(row=1, column=0, sticky="nsew")
-    log_scroll.grid(row=1, column=1, sticky="ns")
+    log_text.grid(row=0, column=0, sticky="nsew")
+    log_scroll.grid(row=0, column=1, sticky="ns")
+
+    delete_logs_button = ttk.Button(header_frame, text="Delete Logs",
+                                    command=lambda: clear_logs(connections_listbox, log_text, current_log_label))
+    delete_logs_button.pack(side="left", padx=5)
+
+    freeze_logs = tk.BooleanVar(value=False)
+    freeze_logs_button = ttk.Checkbutton(header_frame, text="Freeze", variable=freeze_logs)
+    freeze_logs_button.pack(side="left", padx=5)
 
     # Add scroll handler for historical logs
     def on_scrollbar_release(event):
         first_visible = log_text.yview()[0]
         if first_visible < 0.1:  # If we're near the top
-            current_selection = connections_listbox.curselection()
-            if current_selection:
-                selected_ip_port = connections_listbox.get(current_selection[0])
-                fetch_and_display_logs(log_text, fetch_connection_colors(), selected_ip_port, limit=500)
+            fetch_and_display_logs(log_text, fetch_connection_colors(),
+                                   current_log_filter(connections_listbox), limit=500)
 
-    # Bind the scrollbar release event
     log_scroll.bind("<ButtonRelease-1>", on_scrollbar_release)
 
-    # Log controls
-    log_control_frame = ttk.Frame(right_frame)
-    log_control_frame.grid(row=2, column=0, padx=5, pady=5, sticky="ew")
+    # Message input: multiline so text can be formatted before sending
+    input_frame = ttk.Frame(right_frame)
+    input_frame.grid(row=1, column=0, columnspan=2, pady=(8, 0), sticky="ew")
+    input_frame.grid_columnconfigure(0, weight=1)
 
-    # Log controls
-    log_control_frame = ttk.Frame(right_frame)
-    log_control_frame.grid(row=2, column=0, padx=5, pady=5, sticky="ew")
+    message_entry = tk.Text(input_frame, height=4, wrap="word", undo=True,
+                            bg=LOG_BG, fg="#FFFFFF", insertbackground="#FFFFFF",
+                            highlightthickness=0)
+    message_scroll = ttk.Scrollbar(input_frame, orient="vertical", command=message_entry.yview)
+    message_entry["yscrollcommand"] = message_scroll.set
+    message_entry.grid(row=0, column=0, sticky="ew")
+    message_scroll.grid(row=0, column=1, sticky="ns")
 
-    delete_logs_button = ttk.Button(log_control_frame, text="Delete Logs",
-                                    command=lambda: clear_logs(connections_listbox, log_text, current_log_label))
-    delete_logs_button.pack(side="left", padx=5)
-
-    # Add polling toggle
-    freeze_logs = tk.BooleanVar(value=False)
-    freeze_logs_button = ttk.Checkbutton(
-        log_control_frame,
-        text="Freeze Auto Scroll",
-        variable=freeze_logs
-    )
-    freeze_logs_button.pack(side="left", padx=5)
-
-    # Input Bar
-    message_entry = ttk.Entry(input_frame, width=80)
-    message_entry.grid(row=0, column=0, padx=5, pady=5, sticky="ew")
     send_button = ttk.Button(input_frame, text="Send",
-                              command=lambda: send_message(selected_connection.get().split(":")[0],
-                                                           int(selected_connection.get().split(":")[1]),
-                                                           message_entry.get(),
-                                                           lambda msg: log_callback(log_text, msg)))
-    send_button.grid(row=0, column=1, padx=5, pady=5)
+                             command=lambda: send_and_clear(selected_connection, message_entry, log_text))
+    send_button.grid(row=0, column=2, padx=(8, 0), sticky="ns")
+    ttk.Label(input_frame, text="Enter to send  \u00b7  Shift+Enter for a new line",
+              font=("Helvetica", 8)).grid(row=1, column=0, columnspan=3, pady=(2, 0), sticky="w")
 
-    # Configure send button and key bindings
-    send_button.configure(command=lambda: send_and_clear(selected_connection, message_entry, log_text))
-    app.bind("<Return>", lambda event: send_and_clear(selected_connection, message_entry, log_text))
+    def on_enter(event):
+        send_and_clear(selected_connection, message_entry, log_text)
+        return "break"  # Don't also insert a newline
+
+    def on_shift_enter(event):
+        message_entry.insert("insert", "\n")
+        message_entry.see("insert")
+        return "break"
+
+    message_entry.bind("<Return>", on_enter)  # returns "break", so the window-level Enter won't double-send
+    message_entry.bind("<KP_Enter>", on_enter)
+    message_entry.bind("<Shift-Return>", on_shift_enter)
     message_entry.bind("<Up>", lambda event: navigate_history(event, message_entry))
     message_entry.bind("<Down>", lambda event: navigate_history(event, message_entry))
 
-    input_frame.grid_columnconfigure(0, weight=1)
-
-    # Config Section
-    ttk.Label(config_frame, text="Saved Connections:").grid(row=0, column=0, padx=5, pady=5)
-    connections = [(f"{ip}:{port}", color) for ip, port, color in get_connections()]
-    custom_dropdown, selected_connection = create_custom_dropdown(config_frame, connections)
-    custom_dropdown.grid(row=0, column=1, padx=5, pady=5, sticky="ew")
-
-    ttk.Label(config_frame, text="New Connection IP:").grid(row=1, column=0, padx=5, pady=5)
-    ip_entry = ttk.Entry(config_frame, width=20)
-    ip_entry.grid(row=1, column=1, padx=5, pady=5)
-
-    ttk.Label(config_frame, text="Port:").grid(row=1, column=2, padx=5, pady=5)
-    port_entry = ttk.Entry(config_frame, width=10)
-    port_entry.grid(row=1, column=3, padx=5, pady=5)
-
-    add_button = ttk.Button(config_frame, text="Add Connection",
-                            command=lambda: add_connection(ip_entry, port_entry, connections_listbox, custom_dropdown))
-    add_button.grid(row=1, column=4, padx=5, pady=5)
+    # "Your Server" group (bottom left)
+    ttk.Label(server_group, text="Listen Port:").grid(row=0, column=0, padx=(0, 5), pady=5, sticky="w")
+    server_port_entry = ttk.Entry(server_group, width=10)
+    server_port_entry.insert(0, DEFAULT_PORT)
+    server_port_entry.grid(row=0, column=1, pady=5, sticky="ew")
 
     start_button = ttk.Button(
-        config_frame,
+        server_group,
         text="Start Server",
         command=lambda: toggle_server_status(
             start_button, server_port_entry, message_queue,
             lambda msg: log_callback(log_text, msg),
-            connections_listbox, log_text, current_log_label, freeze_logs  # Pass freeze_logs here
+            connections_listbox, log_text, current_log_label, freeze_logs
         ),
-        style="ServerStopped.TButton",  # Use the "stopped" style initially
+        style="ServerStopped.TButton",
     )
-    start_button.grid(row=2, column=4, padx=5, pady=5)
+    start_button.grid(row=1, column=0, columnspan=2, pady=5, sticky="ew")
+    server_group.grid_columnconfigure(1, weight=1)
 
-    ttk.Label(config_frame, text="YOUR Server Port:").grid(row=2, column=0, padx=5, pady=5)
-    server_port_entry = ttk.Entry(config_frame, width=10)
-    server_port_entry.insert(0, DEFAULT_PORT)
-    server_port_entry.grid(row=2, column=1, padx=5, pady=5)
+    # "Their Connection" group (bottom right)
+    ttk.Label(conn_group, text="Send To:").grid(row=0, column=0, padx=(0, 5), pady=5, sticky="w")
+    connections = [(f"{ip}:{port}", color) for ip, port, color in get_connections()]
+    custom_dropdown, selected_connection = create_custom_dropdown(conn_group, connections)
+    custom_dropdown.grid(row=0, column=1, columnspan=5, pady=5, sticky="ew")
+
+    delete_conn_button = ttk.Button(conn_group, text="Delete Connection", bootstyle="danger-outline",
+                                    command=lambda: remove_selected_connection(
+                                        selected_connection, connections_listbox, custom_dropdown))
+    delete_conn_button.grid(row=0, column=6, padx=(10, 0), pady=5, sticky="ew")
+
+    ttk.Label(conn_group, text="New IP:").grid(row=1, column=0, padx=(0, 5), pady=5, sticky="w")
+    ip_entry = ttk.Entry(conn_group, width=18)
+    ip_entry.grid(row=1, column=1, pady=5, sticky="ew")
+
+    ttk.Label(conn_group, text="Port:").grid(row=1, column=2, padx=(10, 5), pady=5, sticky="w")
+    port_entry = ttk.Entry(conn_group, width=8)
+    port_entry.grid(row=1, column=3, pady=5, sticky="w")
+
+    ttk.Label(conn_group, text="Color:").grid(row=1, column=4, padx=(10, 5), pady=5, sticky="w")
+    new_color_var = tk.StringVar(app, value=next_unused_color())
+    color_picker = create_color_picker(conn_group, new_color_var)
+    color_picker.grid(row=1, column=5, pady=5, sticky="w")
+
+    add_button = ttk.Button(conn_group, text="Add Connection",
+                            command=lambda: add_connection(ip_entry, port_entry, new_color_var,
+                                                           connections_listbox, custom_dropdown,
+                                                           selected_connection))
+    add_button.grid(row=1, column=6, padx=(10, 0), pady=5, sticky="ew")
+    conn_group.grid_columnconfigure(1, weight=1)
+
+    # Enter sends from anywhere in the window. In the New IP / Port fields it
+    # adds the connection instead; the message box handles its own Enter.
+    def on_add_enter(event):
+        add_button.invoke()
+        return "break"
+
+    ip_entry.bind("<Return>", on_add_enter)
+    port_entry.bind("<Return>", on_add_enter)
+    app.bind("<Return>", lambda event: send_button.invoke())
+    app.bind("<KP_Enter>", lambda event: send_button.invoke())
 
     # Bind connection selection
     connections_listbox.bind("<<ListboxSelect>>",
                             lambda event: on_connection_select(event, connections_listbox, log_text, current_log_label, selected_connection))
+    connections_listbox.bind("<Button-1>", lambda event: toggle_connection_selection(event, connections_listbox))
 
     # Bind log click handler for text area
     bind_log_click(log_text, selected_connection, message_entry)
@@ -1073,8 +1248,9 @@ def create_gui():
     # Call setup_color_menu to bind the right-click action
     setup_color_menu(connections_listbox, log_text, current_log_label, custom_dropdown)
 
-    # Refresh connections
+    # Refresh connections and show all messages to start
     refresh_connections(connections_listbox, custom_dropdown, selected_connection)
+    on_connection_select(None, connections_listbox, log_text, current_log_label, selected_connection)
 
     # Modify polling to respect freeze_logs
     def modified_poll_logs():
@@ -1094,6 +1270,7 @@ if __name__ == "__main__":
     #update_db_schema()
     try:
         init_db()
+        ensure_connection_colors()
         if init_sound():
             # Optional: Start background music
             # play_background_music("background.mp3", volume=0.3)
