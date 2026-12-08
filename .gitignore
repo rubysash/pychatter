@@ -17,3 +17,6 @@ alert.base64
 
 # Local launcher
 start.bat
+
+# Claude Code worktrees
+.claude/worktrees/
