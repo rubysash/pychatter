@@ -3,7 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from chatter.config import HINT_FONT
-from chatter.lock_screen import ERROR_FG, LockScreen
+from chatter.lock_screen import ERROR_FG, RULES_HINT, LockScreen
 
 MAX_IDLE_SETTING = 120
 IDLE_ERROR = f"Idle minutes must be a whole number from 0 to {MAX_IDLE_SETTING}."
@@ -28,17 +28,19 @@ class LockSettingsDialog(tk.Toplevel):
         self.new_entry = self._password_row(body, 1, "New password:")
         self.confirm_entry = self._password_row(body, 2, "Confirm new password:")
         ttk.Label(body, text="Leave the password fields empty to keep your password.",
-                  font=HINT_FONT).grid(row=3, column=0, columnspan=2, pady=(0, 10), sticky="w")
-        ttk.Label(body, text="Lock after idle (minutes):").grid(row=4, column=0, pady=4, sticky="w")
+                  font=HINT_FONT).grid(row=3, column=0, columnspan=2, sticky="w")
+        ttk.Label(body, text=RULES_HINT, font=HINT_FONT, wraplength=360).grid(
+            row=4, column=0, columnspan=2, pady=(0, 10), sticky="w")
+        ttk.Label(body, text="Lock after idle (minutes):").grid(row=5, column=0, pady=4, sticky="w")
         self.idle_spinbox = ttk.Spinbox(body, from_=0, to=MAX_IDLE_SETTING, increment=1, width=6)
         self.idle_spinbox.set(f"{lock.idle_minutes:g}")
-        self.idle_spinbox.grid(row=4, column=1, pady=4, sticky="w")
+        self.idle_spinbox.grid(row=5, column=1, pady=4, sticky="w")
         ttk.Label(body, text="0 turns the idle lock off.", font=HINT_FONT).grid(
-            row=5, column=0, columnspan=2, sticky="w")
+            row=6, column=0, columnspan=2, sticky="w")
         self.error_label = ttk.Label(body, text="", foreground=ERROR_FG, font=HINT_FONT)
-        self.error_label.grid(row=6, column=0, columnspan=2, pady=(8, 0), sticky="w")
+        self.error_label.grid(row=7, column=0, columnspan=2, pady=(8, 0), sticky="w")
         self.save_button = ttk.Button(body, text="Save", command=self.save)
-        self.save_button.grid(row=7, column=1, pady=(10, 0), sticky="e")
+        self.save_button.grid(row=8, column=1, pady=(10, 0), sticky="e")
         for sequence in ("<Return>", "<KP_Enter>"):
             self.bind(sequence, self._on_return)
         self.bind("<Escape>", self._on_escape)

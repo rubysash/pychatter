@@ -1,15 +1,14 @@
-"""Lock-screen controller: a privacy screen over the main content.
-
-It hides the UI only; it does not encrypt chat history (decision D1).
-"""
+"""Lock-screen controller: hides the main content until the lock password
+unlocks the vault that encrypts the chat history."""
 import math
 import tkinter as tk
 from collections.abc import Callable
-from tkinter import ttk
+from tkinter import simpledialog, ttk
 
-from chatter import auth
+from chatter import auth, crypto
 from chatter.config import APP_TITLE, HINT_FONT
-from chatter.storage import ChatStore
+from chatter.storage import V1_NOTE_SETTING, ChatStore
+from chatter.vault import DB_KEY_SETTING, Vault
 
 ERROR_FG = "#e74c3c"
 INCORRECT = "Incorrect password."
@@ -17,6 +16,12 @@ CURRENT_WRONG = "Current password is incorrect."
 ACTIVITY_SEQUENCES = ("<KeyPress>", "<Motion>", "<ButtonPress>", "<MouseWheel>")
 ENTER_SEQUENCES = ("<Return>", "<KP_Enter>")
 MAX_IDLE_MINUTES = 1440
+RULES_HINT = ("At least 12 characters with upper and lower case, a number and a symbol "
+              "(plain keyboard characters only).")
+ENCRYPTION_HINT = ("Your chat history is encrypted with this password. "
+                   "If you forget it, the history can't be recovered.")
+RESET_WARNING = ("Resetting permanently scrambles all chat history, nicknames and connection passwords. "
+                 "They cannot be recovered.\n\nType RESET to continue.")
 
 
 def parse_idle_ms(raw: object) -> int:
@@ -38,11 +43,15 @@ def parse_idle_ms(raw: object) -> int:
 
 class LockScreen:
     def __init__(self, root: tk.Misc, content: tk.Widget, store: ChatStore, *,
-                 on_lock: Callable[[], None] | None = None) -> None:
+                 on_lock: Callable[[], None] | None = None,
+                 on_unlock: Callable[[], None] | None = None,
+                 ask_reset: Callable[[], bool] | None = None) -> None:
         self._root = root
         self._content = content
         self._store = store
         self._on_lock = on_lock
+        self._on_unlock = on_unlock
+        self._ask_reset = ask_reset or self._ask_reset_dialog
         self._locked, self._failures, self._prior_focus = False, 0, ""
         self._idle_job: str | None = None
         self._backoff_job: str | None = None
@@ -76,9 +85,13 @@ class LockScreen:
         self._enter_locked()
 
     def try_unlock(self, password: str) -> bool:
-        stored = self._store.get_setting(auth.PASSWORD_KEY)
-        if auth.verify_password(password, stored):
+        vault = Vault.unlock(password, self._store.get_setting(DB_KEY_SETTING))
+        if vault is not None:
+            if self._store.vault is None:
+                self._store.vault = vault
             self._unlock()
+            if self._on_unlock:
+                self._on_unlock()
             return True
         self._failures += 1
         self._error.configure(text=INCORRECT)
@@ -87,23 +100,48 @@ class LockScreen:
         return False
 
     def create_password(self, password: str, confirm: str) -> str | None:
-        error = auth.validate_new_password(password, confirm)
+        error = crypto.validate_password(password, confirm)
         if error:
             return error
-        self._store.set_setting(auth.PASSWORD_KEY, auth.hash_password(password))
+        vault, setting = Vault.create(password)
+        self._store.set_setting(DB_KEY_SETTING, setting)
+        self._store.vault = vault
+        self._delete_v1_note()
         self._unlock()
+        if self._on_unlock:
+            self._on_unlock()
         return None
 
     def change_password(self, current: str, new: str, confirm: str) -> str | None:
-        """Change the stored hash; the lock state is not affected."""
-        stored = self._store.get_setting(auth.PASSWORD_KEY)
-        if not auth.verify_password(current, stored):
+        """Re-wrap the data key under the new password; history stays readable
+        and the lock state is not affected."""
+        vault = Vault.unlock(current, self._store.get_setting(DB_KEY_SETTING))
+        if vault is None:
             return CURRENT_WRONG
-        error = auth.validate_new_password(new, confirm)
+        error = crypto.validate_password(new, confirm)
         if error:
             return error
-        self._store.set_setting(auth.PASSWORD_KEY, auth.hash_password(new))
+        self._store.set_setting(DB_KEY_SETTING, vault.wrap(new))
         return None
+
+    def reset(self) -> bool:
+        """Forgotten password: after confirmation, wipe the encrypted data and
+        show the create view. The screen stays locked."""
+        if not self._ask_reset():
+            return False
+        self._store.reset_encrypted_data()
+        self._clear_entries()
+        for label in (self._error, self._create_error):
+            label.configure(text="")
+        self._show_view(True)
+        self._create_entries[0].focus_set()
+        return True
+
+    def _ask_reset_dialog(self) -> bool:
+        return simpledialog.askstring("Reset PyChatter", RESET_WARNING, parent=self._root) == "RESET"
+
+    def _delete_v1_note(self) -> None:
+        self._store.delete_setting(V1_NOTE_SETTING)
 
     def set_idle_minutes(self, minutes: float) -> None:
         text = f"{minutes:g}"
@@ -135,7 +173,7 @@ class LockScreen:
         self._cancel_idle()
         self._clear_entries()
         try:
-            creating = not self._store.get_setting(auth.PASSWORD_KEY)
+            creating = not self._store.get_setting(DB_KEY_SETTING)
         except Exception:
             creating = False
         for label in (self._error, self._create_error):
@@ -280,12 +318,17 @@ class LockScreen:
         self._unlock_btn.pack(pady=6)
         self._error = ttk.Label(v, text="", foreground=ERROR_FG, font=HINT_FONT)
         self._error.pack()
+        self._forgot_btn = ttk.Button(v, text="Forgot password?", bootstyle="link", command=self.reset)
+        self._forgot_btn.pack(pady=(8, 0))
 
     def _build_create_view(self) -> None:
         v = self._create_view
-        self._title(v, "Create a lock password (at least 8 characters)")
-        ttk.Label(v, text="Hides the window; chat history is not encrypted.",
-                  font=HINT_FONT).pack(pady=(0, 8))
+        self._title(v, "Create a lock password")
+        ttk.Label(v, text=RULES_HINT, font=HINT_FONT, wraplength=420,
+                  justify="center").pack(pady=(0, 4))
+        ttk.Label(v, text=ENCRYPTION_HINT, font=HINT_FONT, wraplength=420,
+                  justify="center").pack(pady=(0, 8))
+        self._v1_label = ttk.Label(v, text="", font=HINT_FONT, wraplength=420, justify="center")
         self._create_entries = []
         for _ in range(2):
             e = ttk.Entry(v, show="•", width=28)
@@ -299,7 +342,22 @@ class LockScreen:
         shown, hidden = ((self._create_view, self._lock_view) if creating
                          else (self._lock_view, self._create_view))
         hidden.grid_remove()
+        if creating:
+            self._refresh_v1_note()
         shown.grid(row=1, column=0)
+
+    def _refresh_v1_note(self) -> None:
+        try:
+            name = self._store.get_setting(V1_NOTE_SETTING)
+        except Exception:
+            name = None
+        if name:
+            self._v1_label.configure(
+                text=f"PyChatter 2.0 starts with a new, encrypted history. Your old, unencrypted "
+                     f"history was moved to {name}; delete that file if you don't need it.")
+            self._v1_label.pack(pady=(0, 8), before=self._create_entries[0])
+        else:
+            self._v1_label.pack_forget()
 
     def _submit_unlock(self, _event: tk.Event | None = None) -> str:
         if not self._locked or self._backoff_job is not None:

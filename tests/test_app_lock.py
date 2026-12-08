@@ -3,14 +3,13 @@ import re
 from tkinter import messagebox
 
 import pytest
+from conftest import TEST_PW as PW
 from test_app import StubSounds, _close, log_text, pump, show, start_server_on_free_port
 
 from chatter.app import ChatApp
-from chatter.auth import PASSWORD_KEY, hash_password
 from chatter.network import send_message
 from chatter.storage import Message
-
-PW = "correct horse"
+from chatter.vault import DB_KEY_SETTING
 
 
 @pytest.fixture
@@ -18,8 +17,8 @@ def make_app(tk_root, store, dialogs):
     apps = []
 
     def make(password=PW):
-        if password:
-            store.set_setting(PASSWORD_KEY, hash_password(password))
+        if not password:
+            store.reset_encrypted_data()  # no vault yet: the create view comes first
         app = ChatApp(tk_root, store, StubSounds())
         apps.append(app)
         app.lock.start()  # as main() does
@@ -63,7 +62,7 @@ def open_settings(app):
 def test_upgrade_without_password_shows_create_view_first(make_app, tk_root, store):
     app = make_app(password=None)
     show(tk_root)
-    assert store.get_setting(PASSWORD_KEY) is None
+    assert store.get_setting(DB_KEY_SETTING) is None
     assert app.lock.is_locked
     assert not app.main_frame.winfo_ismapped()
     assert app.main_frame.winfo_manager() == ""

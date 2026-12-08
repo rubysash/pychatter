@@ -3,11 +3,16 @@ import time
 import tkinter as tk
 
 import pytest
+from conftest import TEST_PW
 
-from chatter.auth import IDLE_KEY, PASSWORD_KEY, hash_password
-from chatter.lock_screen import LockScreen, parse_idle_ms
+from chatter import crypto
+from chatter.auth import IDLE_KEY
+from chatter.lock_screen import RESET_WARNING, LockScreen, parse_idle_ms
+from chatter.storage import V1_NOTE_SETTING, Message
+from chatter.vault import DB_KEY_SETTING, Vault
 
-PW = "correct horse"
+PW = TEST_PW
+NEW = "New-Password-456"
 
 
 def pump(root, seconds=0.0, cond=None):
@@ -35,8 +40,14 @@ def parts(tk_root, store):
     tk_root.grid_columnconfigure(0, weight=0)
 
 
+def fresh(store):
+    """A store with no vault yet (first run)."""
+    store.reset_encrypted_data()
+
+
 def test_start_without_password_shows_create_view(tk_root, parts):
-    lock, content, _, _ = parts
+    lock, content, _, store = parts
+    fresh(store)
     lock.start()
     tk_root.update()
     assert not content.winfo_ismapped()
@@ -44,21 +55,24 @@ def test_start_without_password_shows_create_view(tk_root, parts):
     assert lock.is_locked
 
 
-def test_create_password_unlocks_and_stores_hash(tk_root, parts):
+def test_create_password_unlocks_and_stores_wrapped_key(tk_root, parts):
     lock, content, _, store = parts
+    fresh(store)
     lock.start()
     assert lock.create_password(PW, PW) is None
     tk_root.update()
-    assert store.get_setting(PASSWORD_KEY).startswith("scrypt$")
+    assert Vault.unlock(PW, store.get_setting(DB_KEY_SETTING)) is not None
+    assert store.vault is not None
     assert content.winfo_ismapped()
     assert not lock.is_locked
 
 
 def test_create_password_errors_returned(tk_root, parts):
-    lock, content, _, _ = parts
+    lock, content, _, store = parts
+    fresh(store)
     lock.start()
-    assert lock.create_password("short", "short") == "Password must be at least 8 characters."
-    assert lock.create_password(PW, PW + "x") == "Passwords don't match."
+    assert lock.create_password("short", "short") == crypto.PW_TOO_SHORT
+    assert lock.create_password(PW, PW + "x") == crypto.PW_MISMATCH
     tk_root.update()
     assert lock.is_locked
     assert not content.winfo_ismapped()
@@ -66,7 +80,6 @@ def test_create_password_errors_returned(tk_root, parts):
 
 def locked(parts, tk_root):
     lock, content, text, store = parts
-    store.set_setting(PASSWORD_KEY, hash_password(PW))
     lock.start()
     tk_root.update()
     return lock, content, text
@@ -161,14 +174,14 @@ def test_idle_setting_stored(tk_root, parts):
 def test_change_password(tk_root, parts):
     lock, _, _ = locked(parts, tk_root)
     lock.try_unlock(PW)
-    assert lock.change_password("bad", "new password", "new password") == "Current password is incorrect."
-    assert lock.change_password(PW, "short", "short") == "Password must be at least 8 characters."
-    assert lock.change_password(PW, "new password", "new password") is None
+    assert lock.change_password("bad", NEW, NEW) == "Current password is incorrect."
+    assert lock.change_password(PW, "short", "short") == crypto.PW_TOO_SHORT
+    assert lock.change_password(PW, NEW, NEW) is None
     assert not lock.is_locked
     lock.lock()
     assert lock.try_unlock(PW) is False
     pump(tk_root, 1.3, lambda: str(lock._entry["state"]) == "normal")
-    assert lock.try_unlock("new password") is True
+    assert lock.try_unlock(NEW) is True
 
 
 def test_stop_unbinds_and_cancels(tk_root, parts):
@@ -191,7 +204,7 @@ def _root_enter_recorder(tk_root):
 def test_all_lock_widgets_carry_enter_tag(tk_root, parts):
     lock, _, _ = locked(parts, tk_root)
     widgets = [lock._entry, lock._unlock_btn, lock._error, lock._lock_view,
-               lock._frame, *lock._create_entries]
+               lock._frame, lock._forgot_btn, *lock._create_entries]
     for w in widgets:
         assert lock._keys_tag in w.bindtags()
     for seq in ("<Return>", "<KP_Enter>"):
@@ -206,7 +219,8 @@ def test_enter_handler_submits_and_breaks(tk_root, parts):
 
 
 def test_enter_handler_in_create_view(tk_root, parts):
-    lock, _, _ = parts[0], 0, 0
+    lock, store = parts[0], parts[3]
+    fresh(store)
     lock.start()
     for e in lock._create_entries:
         e.insert(0, PW)
@@ -275,7 +289,6 @@ def test_lock_frame_uses_content_cell(tk_root, store):
     content.grid(row=1, column=2, rowspan=2, columnspan=3)
     lock = LockScreen(tk_root, content, store)
     try:
-        store.set_setting(PASSWORD_KEY, hash_password(PW))
         lock.start()
         info = lock._frame.grid_info()
         assert (int(info["row"]), int(info["column"])) == (1, 2)
@@ -387,3 +400,150 @@ def test_typing_after_unlock_lands_in_content(tk_root, parts):
     tk_root.focus_get().event_generate("<KeyPress>", keysym="a")
     pump(tk_root, 0.05)
     assert lock._entry.get() == ""
+
+
+def test_create_rejects_weak_password(tk_root, parts):
+    lock, content, _, store = parts
+    fresh(store)
+    lock.start()
+    assert lock.create_password("longbutweak", "longbutweak") == crypto.PW_TOO_SHORT
+    for e in lock._create_entries:
+        e.insert(0, "longbutweak")
+    lock._on_enter_key()
+    assert lock._create_error["text"] == crypto.PW_TOO_SHORT
+    assert lock.is_locked
+    assert store.vault is None
+    assert store.get_setting(DB_KEY_SETTING) is None
+
+
+def test_unlock_sets_vault_and_calls_on_unlock(tk_root, parts):
+    lock, _, _, store = parts
+    calls = []
+    lock._on_unlock = lambda: calls.append(1)
+    store.vault = None  # as after a restart
+    lock.start()
+    assert lock.try_unlock("wrong") is False
+    assert calls == [] and store.vault is None
+    pump(tk_root, 1.3, lambda: str(lock._entry["state"]) == "normal")
+    assert lock.try_unlock(PW) is True
+    assert store.vault is not None
+    assert calls == [1]
+
+
+def test_relock_unlock_verifies_password(tk_root, parts):
+    lock, _, _, store = parts
+    lock.start()
+    lock.try_unlock(PW)
+    vault = store.vault
+    lock.lock()
+    assert lock.try_unlock("wrong") is False
+    assert lock.is_locked
+    pump(tk_root, 1.3, lambda: str(lock._entry["state"]) == "normal")
+    assert lock.try_unlock(PW) is True
+    assert store.vault is vault
+
+
+def test_create_calls_on_unlock(tk_root, parts):
+    lock, _, _, store = parts
+    calls = []
+    lock._on_unlock = lambda: calls.append(1)
+    fresh(store)
+    lock.start()
+    assert lock.create_password(PW, PW) is None
+    assert calls == [1]
+
+
+def test_change_password_rewraps_history_still_readable(tk_root, parts):
+    lock, _, _, store = parts
+    lock.start()
+    lock.try_unlock(PW)
+    store.save_message(Message("2026-01-01 10:00:00", "1.2.3.4", 5000, "secret text", "in"))
+    assert lock.change_password(PW, NEW, NEW) is None
+    setting = store.get_setting(DB_KEY_SETTING)
+    assert Vault.unlock(PW, setting) is None
+    assert Vault.unlock(NEW, setting) is not None
+    assert [m.text for m in store.messages("1.2.3.4")] == ["secret text"]
+
+
+def test_forgot_password_reset(tk_root, parts):
+    lock, content, _, store = parts
+    store.save_message(Message("2026-01-01 10:00:00", "1.2.3.4", 5000, "secret text", "in"))
+    lock.start()
+    lock._entry.insert(0, "typed")
+    lock._ask_reset = lambda: False
+    assert lock.reset() is False
+    assert store.vault is not None and store.get_setting(DB_KEY_SETTING)
+    assert len(store.messages("1.2.3.4")) == 1
+    lock._ask_reset = lambda: True
+    assert lock.reset() is True
+    tk_root.update()
+    assert store.vault is None
+    assert store.get_setting(DB_KEY_SETTING) is None
+    assert lock.is_locked
+    assert lock._create_view.winfo_ismapped()
+    assert not lock._lock_view.winfo_ismapped()
+    assert lock._entry.get() == ""
+    assert not content.winfo_ismapped()
+    assert lock.create_password(NEW, NEW) is None
+    assert store.messages("1.2.3.4") == []
+
+
+def test_forgot_button_calls_reset(tk_root, parts):
+    lock, _, _, store = parts
+    lock.start()
+    lock._ask_reset = lambda: True
+    lock._forgot_btn.invoke()
+    assert store.vault is None
+    assert str(lock._forgot_btn.cget("text")) == "Forgot password?"
+
+
+def test_default_ask_reset_requires_typing_reset(tk_root, parts, monkeypatch):
+    from tkinter import simpledialog
+    lock = parts[0]
+    seen = []
+
+    def fake(title, prompt, **kw):
+        seen.append((title, prompt, kw))
+        return "RESET"
+
+    monkeypatch.setattr(simpledialog, "askstring", fake)
+    assert lock._ask_reset() is True
+    assert seen == [("Reset PyChatter", RESET_WARNING, {"parent": tk_root})]
+    monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: "reset")
+    assert lock._ask_reset() is False
+    monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: None)
+    assert lock._ask_reset() is False
+
+
+def _labels(widget):
+    out = []
+    for w in widget.winfo_children():
+        if w.winfo_class() == "TLabel":
+            out.append(str(w.cget("text")))
+        out += _labels(w)
+    return out
+
+
+def test_create_view_text(tk_root, parts):
+    lock, _, _, store = parts
+    fresh(store)
+    texts = _labels(lock._create_view)
+    assert "Create a lock password" in texts
+    assert ("At least 12 characters with upper and lower case, a number and a symbol "
+            "(plain keyboard characters only).") in texts
+    assert ("Your chat history is encrypted with this password. If you forget it, "
+            "the history can't be recovered.") in texts
+    assert not any("PyChatter 2.0" in t for t in texts)
+
+
+def test_v1_note_shown_then_cleared(tk_root, parts):
+    lock, _, _, store = parts
+    fresh(store)
+    store.set_setting(V1_NOTE_SETTING, "chat_app-v1-unencrypted.db")
+    lock.start()
+    tk_root.update()
+    note = ("PyChatter 2.0 starts with a new, encrypted history. Your old, unencrypted history was "
+            "moved to chat_app-v1-unencrypted.db; delete that file if you don't need it.")
+    assert note in _labels(lock._create_view)
+    assert lock.create_password(PW, PW) is None
+    assert store.get_setting(V1_NOTE_SETTING) is None

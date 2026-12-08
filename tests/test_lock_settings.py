@@ -1,20 +1,22 @@
 import tkinter as tk
 
 import pytest
+from conftest import TEST_PW
 
-from chatter.auth import IDLE_KEY, PASSWORD_KEY, hash_password, verify_password
+from chatter import crypto
+from chatter.auth import IDLE_KEY
 from chatter.lock_screen import LockScreen
 from chatter.lock_settings import LockSettingsDialog
+from chatter.vault import DB_KEY_SETTING, Vault
 
-PW = "correct horse"
-NEW = "new password"
+PW = TEST_PW
+NEW = "New-Password-456"
 
 
 @pytest.fixture
 def lock(tk_root, store):
     content = tk.Frame(tk_root)
     content.grid(row=0, column=0, sticky="nsew")
-    store.set_setting(PASSWORD_KEY, hash_password(PW))
     lock = LockScreen(tk_root, content, store)
     yield lock
     lock.stop()
@@ -67,8 +69,8 @@ def test_shows_stored_idle_minutes(tk_root, lock):
 
 @pytest.mark.parametrize(("current", "new", "confirm", "expected"), [
     ("wrong", NEW, NEW, "Current password is incorrect."),
-    (PW, "short", "short", "Password must be at least 8 characters."),
-    (PW, NEW, "different1", "Passwords don't match."),
+    (PW, "short", "short", crypto.PW_TOO_SHORT),
+    (PW, NEW, NEW + "x", crypto.PW_MISMATCH),
     ("", NEW, NEW, "Current password is incorrect."),
 ])
 def test_password_errors_shown_in_dialog(dialog, store, current, new, confirm, expected):
@@ -76,23 +78,23 @@ def test_password_errors_shown_in_dialog(dialog, store, current, new, confirm, e
     assert dialog.save() is False
     assert error(dialog) == expected
     assert dialog.winfo_exists()
-    assert verify_password(PW, store.get_setting(PASSWORD_KEY))
+    assert Vault.unlock(PW, store.get_setting(DB_KEY_SETTING))
     assert store.get_setting(IDLE_KEY) is None  # nothing saved on error
 
 
 def test_change_password_saves_and_closes(dialog, store):
     fill(dialog, PW, NEW, NEW)
     assert dialog.save() is True
-    assert verify_password(NEW, store.get_setting(PASSWORD_KEY))
+    assert Vault.unlock(NEW, store.get_setting(DB_KEY_SETTING))
     assert not dialog.winfo_exists()
 
 
 def test_idle_only_leaves_password_alone(dialog, store, lock):
-    before = store.get_setting(PASSWORD_KEY)
+    before = store.get_setting(DB_KEY_SETTING)
     fill(dialog, idle=0)
     assert dialog.save() is True
     assert store.get_setting(IDLE_KEY) == "0"
-    assert store.get_setting(PASSWORD_KEY) == before
+    assert store.get_setting(DB_KEY_SETTING) == before
     assert lock.idle_minutes == 0
     assert not dialog.winfo_exists()
 
@@ -102,7 +104,7 @@ def test_bad_idle_value_shows_error_and_saves_nothing(dialog, store, idle):
     fill(dialog, PW, NEW, NEW, idle=idle)
     assert dialog.save() is False
     assert error(dialog) == "Idle minutes must be a whole number from 0 to 120."
-    assert verify_password(PW, store.get_setting(PASSWORD_KEY))
+    assert Vault.unlock(PW, store.get_setting(DB_KEY_SETTING))
     assert store.get_setting(IDLE_KEY) is None
 
 
@@ -123,3 +125,10 @@ def test_escape_closes(tk_root, lock):
 def test_return_and_escape_are_bound(dialog):
     for seq in ("<Return>", "<KP_Enter>", "<Escape>"):
         assert dialog.bind(seq)
+
+
+def test_shows_password_rules_hint(dialog):
+    texts = [str(w.cget("text")) for w in dialog.winfo_children()[0].winfo_children()
+             if w.winfo_class() == "TLabel"]
+    assert ("At least 12 characters with upper and lower case, a number and a symbol "
+            "(plain keyboard characters only).") in texts
