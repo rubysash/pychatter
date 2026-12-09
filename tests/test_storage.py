@@ -3,7 +3,14 @@ import sqlite3
 import pytest
 
 from chatter import config
-from chatter.storage import V1_NOTE_SETTING, ChatStore, Message, ResetScrubError, set_aside_v1
+from chatter.storage import (
+    LOG_SEARCH_LIMIT,
+    V1_NOTE_SETTING,
+    ChatStore,
+    Message,
+    ResetScrubError,
+    set_aside_v1,
+)
 from chatter.vault import DB_KEY_SETTING
 
 
@@ -378,3 +385,55 @@ def test_ipv6_connection_key(store):
     store.save_connection("2001:db8::5", 6443, "#FF7B72")
     assert store.connections()[0].key == "[2001:db8::5]:6443"
     assert store.key_for_peer("2001:db8::5") == "[2001:db8::5]:6443"
+
+
+def _fill(store, n, text=lambda i: f"hello {i}", ip="1.1.1.1"):
+    for i in range(n):
+        store.save_message(msg(ip, 1, text(i), f"2026-01-01 00:{i // 60:02d}:{i % 60:02d}"))
+
+
+def test_search_finds_older_than_newest_100(store):
+    _fill(store, 150, lambda i: "needleword" if i == 2 else f"filler {i}")
+    found, total = store.search_messages("needleword")
+    assert [m.text for m in found] == ["needleword"]
+    assert total == 1
+    assert store.search_messages("   ") == ([], 0)
+
+
+def test_search_case_insensitive_and_per_peer(store):
+    store.save_message(msg("1.1.1.1", 1, "Hello World", "2026-01-01 00:00:01"))
+    store.save_message(msg("2.2.2.2", 1, "say HELLO", "2026-01-01 00:00:02"))
+    found, total = store.search_messages("  hello ")
+    assert [m.text for m in found] == ["Hello World", "say HELLO"] and total == 2
+    found, total = store.search_messages("hello", peer="2.2.2.2")
+    assert [m.text for m in found] == ["say HELLO"] and total == 1
+
+
+def test_search_limit_keeps_newest_and_counts_all(store):
+    _fill(store, 600, lambda i: f"match {i}")
+    found, total = store.search_messages("match")
+    assert total == 600 and len(found) == LOG_SEARCH_LIMIT == 500
+    assert [m.text for m in found] == [f"match {i}" for i in range(100, 600)]
+    found, total = store.search_messages("match", limit=3)
+    assert [m.text for m in found] == ["match 597", "match 598", "match 599"] and total == 600
+
+
+def test_search_skips_undecrypted(store):
+    store.save_message(Message("2026-01-01 00:00:01", "9.9.9.9", 5, "", "in", "undecrypted",
+                               payload=b"PCE2junk"))
+    store.save_message(msg("9.9.9.9", 5, "visible", "2026-01-01 00:00:02"))
+    found, total = store.search_messages("visible")
+    assert len(found) == 1 and total == 1
+    assert store.search_messages("undecrypted") == ([], 0)
+
+
+def test_view_version_changes_on_insert_and_delete(store):
+    empty = store.view_version(None)
+    a = store.save_message(msg("1.1.1.1", 1, "a", "2026-01-01 00:00:01"))
+    store.save_message(msg("2.2.2.2", 1, "b", "2026-01-01 00:00:02"))
+    both, one = store.view_version(None), store.view_version("1.1.1.1")
+    assert empty != both and one != both and one == (a, 1)
+    store.save_message(msg("2.2.2.2", 1, "c", "2026-01-01 00:00:03"))
+    assert store.view_version("1.1.1.1") == one and store.view_version(None) != both
+    store.delete_messages_for_peer("1.1.1.1")
+    assert store.view_version("1.1.1.1") == (0, 0)

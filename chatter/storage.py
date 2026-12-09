@@ -56,6 +56,7 @@ class ResetScrubError(Exception):
 
 V1_NOTE_SETTING = "v1_backup"
 UNREADABLE_TEXT = "[unreadable]"
+LOG_SEARCH_LIMIT = 500  # the most matches the log search shows
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS connections (
@@ -304,6 +305,38 @@ class ChatStore:
                 (*args, limit),
             ).fetchall()
         return [self._to_message(r) for r in reversed(rows)]
+
+    def search_messages(self, needle: str, peer: str | None = None,
+                        limit: int = LOG_SEARCH_LIMIT) -> tuple[list[Message], int]:
+        """The newest `limit` messages (oldest first) of the view whose decrypted text contains
+        `needle` (case-insensitive), and the total number of matches."""
+        needle = needle.strip().casefold()
+        if not needle:
+            return [], 0
+        where, args = ("WHERE peer = ?", (peer,)) if peer is not None else ("", ())
+        found: list[Message] = []
+        total = 0
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"SELECT {_MSG_COLS} FROM messages {where} ORDER BY timestamp DESC, id DESC", args)
+            for row in cur:
+                if row[5] == "undecrypted":
+                    continue
+                m = self._to_message(row)
+                if needle in m.text.casefold():
+                    total += 1
+                    if len(found) < limit:
+                        found.append(m)
+        found.reverse()
+        return found, total
+
+    def view_version(self, peer: str | None) -> tuple[int, int]:
+        """(newest id, row count) of the view; changes whenever a row is added or deleted."""
+        where, args = ("WHERE peer = ?", (peer,)) if peer is not None else ("", ())
+        with self._connect() as conn:
+            top, count = conn.execute(
+                f"SELECT COALESCE(MAX(id), 0), COUNT(*) FROM messages {where}", args).fetchone()
+        return int(top), int(count)
 
     def undecrypted_messages(self, peers: list[str]) -> list[Message]:
         """Undecrypted messages whose peer is any of `peers`."""
