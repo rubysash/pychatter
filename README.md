@@ -22,8 +22,8 @@ message was sent and from which IP.*
 - A contact's address can be an IPv4 address, an IPv6 address or a hostname (e.g. a dynamic-DNS name that
   follows a changing home IP). The server listens on IPv4 and IPv6, and messages are filed under the
   contact even when a hostname's IP changes.
-- Search the chat log: the box above the log finds every message in the current view's whole history
-  that contains a word, and highlights it.
+- Search the chat log: the box above the log searches the current view's whole history for a word and
+  shows the newest 500 matches, highlighted.
 - Themes, font sizes, connection search, rename, colors, and the Help dialogs (How to Connect, Windows
   Firewall).
 - Checked by the automated test suite and on Windows 11.

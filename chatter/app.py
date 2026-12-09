@@ -235,12 +235,17 @@ class ChatApp:
         self.message_input = MessageInput(body, self.send)
         self.message_input.grid(row=2, column=0, columnspan=2, pady=(8, 0), sticky="ew")
 
-    def _add_tooltip(self, text: str, *widgets: tk.Widget) -> Tooltip:
-        """Show `text` beside the pointer while it is over any of `widgets`."""
+    def _add_tooltip(self, text: str, icon: ttk.Label, entry: ttk.Entry) -> Tooltip:
+        """Show `text` beside the pointer while it is over a search box's icon or entry, until
+        the pointer leaves or clicks, or a key is typed in the entry (so it never covers what
+        you type)."""
         tip = Tooltip(self.main_frame)
-        for widget in widgets:
+        for widget in (icon, entry):
             widget.bind("<Enter>", lambda e: tip.show(text, e.x_root, e.y_root), add="+")
-            widget.bind("<Leave>", lambda e: tip.hide(), add="+")
+            for sequence in ("<Leave>", "<ButtonPress>"):
+                widget.bind(sequence, lambda e: tip.hide(), add="+")
+        # The entry only: a key binding would put the icon label in the Tab order.
+        entry.bind("<KeyPress>", lambda e: tip.hide(), add="+")
         return tip
 
     def _update_log_search_icon(self) -> None:
@@ -722,9 +727,11 @@ class ChatApp:
             self.root.after_cancel(self._log_search_job)
             self._log_search_job = None
         self._log_needle = self.log_search.get().strip()
-        if not self._log_needle and self._match_total is not None:
-            self._match_total = None
-            self._update_heading()
+        if not self._log_needle:
+            self._search_cache = None  # don't keep decrypted matches around
+            if self._match_total is not None:
+                self._match_total = None
+                self._update_heading()
         self.refresh()
 
     def clear_log_search(self) -> None:

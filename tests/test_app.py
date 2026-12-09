@@ -1468,10 +1468,12 @@ def test_log_search_filters_after_pause(app, tk_root):
     assert log_lines(app) == ["Ann: I like potato soup", "Bo: POTATO salad"]
     assert heading(app) == f"{ALL_HEADING} · 2 matches"
     assert not any("apply_log_search" in s for s in pending_after_scripts(tk_root))
+    assert app._search_cache is not None
     assert app.log_search_entry.bind("<Escape>")
     app.clear_log_search()  # what Escape does
     assert len(log_lines(app)) == 4 and heading(app) == ALL_HEADING
     assert app.log_search.get() == ""
+    assert app._search_cache is None  # no decrypted matches kept once the box is empty
 
 
 def test_log_search_follows_view(app):
@@ -1567,16 +1569,31 @@ def test_reset_clears_log_search(app, tk_root):
     assert app.lock.reset()
     assert app.log_search.get() == ""
     assert app._log_search_job is None
+    assert app._search_cache is None
     assert heading(app) == ALL_HEADING
     assert log_text(app).strip() == ""
 
 
 def test_search_boxes_have_tooltips(app, tk_root, monkeypatch):
     show(tk_root)
-    shown = []
+    shown, hidden = [], []
     for tip in (app.list_search_tip, app.log_search_tip):
         monkeypatch.setattr(tip, "show", lambda text, x, y: shown.append(text))
+        monkeypatch.setattr(tip, "hide", lambda: hidden.append(1))
     lst = app.connection_list
-    for widget in (lst.search_icon, lst.search_entry, app.log_search_icon, app.log_search_entry):
+    widgets = (lst.search_icon, lst.search_entry, app.log_search_icon, app.log_search_entry)
+    for widget in widgets:
         widget.event_generate("<Enter>")
     assert shown == ["Search connections"] * 2 + ["Search the log"] * 2
+    # Leaving, clicking or typing hides it, so it never covers what you type. (Key events can't be
+    # generated without keyboard focus, so the key binding is only checked to exist.)
+    for widget in widgets:
+        assert widget.bind("<Leave>") and widget.bind("<ButtonPress>")
+    for icon in (lst.search_icon, app.log_search_icon):
+        assert not icon.bind("<KeyPress>")  # a key binding would put the icon in the Tab order
+    for entry in (lst.search_entry, app.log_search_entry):
+        assert entry.bind("<KeyPress>")
+        entry.event_generate("<ButtonPress>", button=1, x=5, y=5)
+        entry.event_generate("<Leave>")
+    assert len(hidden) == 4
+    assert lst.search_entry.bind("<Escape>") and app.log_search_entry.bind("<Escape>")  # still bound
