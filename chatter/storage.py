@@ -64,6 +64,8 @@ MESSAGE_CACHE_SIZE = 5000  # decrypted messages kept by row id (the least recent
 _CONTACTS = "connections2"
 _SEEN = "seen2"
 _MESSAGES = "messages2"
+# The 2.5 tables (readable addresses and times), converted at the first unlock (chatter.upgrade).
+LEGACY_TABLES = ("connections", "messages", "seen_ids")
 
 # Contacts, messages and seen ids are sealed rows (chatter.rows): an opaque fingerprint to look
 # a row up by, and one encrypted blob holding everything else, bound to its table, id and
@@ -118,10 +120,11 @@ class _Opened(NamedTuple):
     readable: bool
 
 
-def _message_data(m: Message) -> dict:
+def _message_data(m: Message, readable: bool = True) -> dict:
+    """The blob of a message; its text is null when it is unreadable."""
     payload = base64.b64encode(m.payload).decode("ascii") if m.payload is not None else None
     return {"ts": m.timestamp, "ip": m.ip, "port": m.port, "peer": m.peer or m.ip, "dir": m.direction,
-            "status": m.status or "success", "text": m.text, "payload": payload}
+            "status": m.status or "success", "text": m.text if readable else None, "payload": payload}
 
 
 def _message_from(row_id: int, data: dict) -> _Opened | None:
@@ -219,6 +222,23 @@ class ChatStore:
     def init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+
+    def open(self, vault: Vault) -> str | None:
+        """Open the vault, converting a 2.5 database first (chatter.upgrade). Returns the notice
+        for the log when it converted (UPGRADED, or UPGRADE_SCRUB when only the scrub failed),
+        else None. A failed conversion changes nothing, leaves the vault closed and raises
+        UpgradeError."""
+        from chatter import upgrade  # here, not at the top: it builds on this module's helpers
+
+        converted = upgrade.convert(self.db_path, vault)
+        self.vault = vault
+        if not converted:
+            return None
+        try:
+            self._vacuum()  # the old readable rows must not linger in free pages
+        except Exception as e:  # e.g. a full disk: VACUUM needs room for a copy
+            return upgrade.UPGRADE_SCRUB.format(error=e)
+        return upgrade.UPGRADED
 
     # Sealed contact rows: a write finds the row by fingerprint, inserts (fp, '') to get an id
     # when it is new, then seals the blob under that id, all in one transaction.
@@ -318,6 +338,17 @@ class ChatStore:
             if opened is not None:
                 yield opened
 
+    @staticmethod
+    def _insert_message(conn: sqlite3.Connection, rows: RowCipher, msg: Message,
+                        readable: bool = True) -> int:
+        """Insert (peer_fp, '') for the id, then seal the blob under it; returns the id."""
+        fp = ChatStore._peer_fp(rows, msg.peer or msg.ip)
+        cur = conn.execute(f"INSERT INTO {_MESSAGES} (peer_fp, data) VALUES (?, '')", (fp,))
+        row_id = int(cur.lastrowid)
+        conn.execute(f"UPDATE {_MESSAGES} SET data = ? WHERE id = ?",
+                     (rows.seal(_MESSAGES, row_id, fp, _message_data(msg, readable)), row_id))
+        return row_id
+
     def _find_message(self, conn: sqlite3.Connection, rows: RowCipher, msg_id: int) -> _Opened | None:
         row = conn.execute(f"SELECT peer_fp, data FROM {_MESSAGES} WHERE id = ?", (msg_id,)).fetchone()
         return self._open_message(rows, msg_id, row[0], row[1]) if row is not None else None
@@ -392,15 +423,10 @@ class ChatStore:
 
     # Messages
     def save_message(self, msg: Message) -> int:
-        """Save a message (filed under its peer, or its ip when that is empty); returns its id.
-        Like a contact write: insert (peer_fp, '') for the id, then seal the blob under it."""
+        """Save a message (filed under its peer, or its ip when that is empty); returns its id."""
         rows = self._cipher()
-        fp = self._peer_fp(rows, msg.peer or msg.ip)
         with self._connect() as conn:
-            cur = conn.execute(f"INSERT INTO {_MESSAGES} (peer_fp, data) VALUES (?, '')", (fp,))
-            row_id = int(cur.lastrowid)
-            conn.execute(f"UPDATE {_MESSAGES} SET data = ? WHERE id = ?",
-                         (rows.seal(_MESSAGES, row_id, fp, _message_data(msg)), row_id))
+            row_id = self._insert_message(conn, rows, msg)
         self._message_cache.pop(row_id, None)  # ids come back once the newest row is deleted
         return row_id
 
@@ -527,17 +553,20 @@ class ChatStore:
 
     def reset_encrypted_data(self) -> None:
         """Forgotten lock password: drop everything the data key protected, contacts
-        included; every setting but the wrapped key is kept.
+        included, and any 2.5 tables never converted; every setting but the wrapped key
+        is kept.
 
         If the deletes fail nothing changes and the error is raised. Once they are
         committed the vault is closed (its key can't be unwrapped any more), and a
         failure to scrub the file afterwards raises ResetScrubError."""
         with self._connect() as conn:
             conn.execute("PRAGMA secure_delete = ON")
-            conn.execute(f"DELETE FROM {_MESSAGES}")
+            conn.execute(f"DELETE FROM {_MESSAGES}")  # opens the transaction the drops below join
             conn.execute(f"DELETE FROM {_SEEN}")
             conn.execute(f"DELETE FROM {_CONTACTS}")
             conn.execute("DELETE FROM settings WHERE key = ?", (DB_KEY_SETTING,))
+            for table in LEGACY_TABLES:  # their addresses and times are who/when data too
+                conn.execute(f"DROP TABLE IF EXISTS {table}")
         self.vault = None  # also drops the cached contacts and messages
         try:
             self._vacuum()

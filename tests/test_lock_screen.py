@@ -5,11 +5,14 @@ import tkinter as tk
 
 import pytest
 from conftest import TEST_PW
+from legacy_db import LegacyDb
 
 from chatter import crypto
 from chatter.auth import IDLE_KEY
-from chatter.lock_screen import RESET_WARNING, LockScreen, parse_idle_ms
-from chatter.storage import V1_NOTE_SETTING, ChatStore, Message
+from chatter.lock_screen import RESET_WARNING, SECURING, LockScreen, parse_idle_ms
+from chatter.rows import RowCipher
+from chatter.storage import V1_NOTE_SETTING, ChatStore, Connection, Message
+from chatter.upgrade import UPGRADED, needs_upgrade
 from chatter.vault import DB_KEY_SETTING, Vault
 
 PW = TEST_PW
@@ -613,6 +616,112 @@ def test_reset_whose_scrub_fails_still_finishes(tk_root, store, monkeypatch):
         assert content.winfo_manager() == "grid"
     finally:
         lock.stop()
+
+
+FAILED = "Couldn't secure your history: disk full. Free some disk space and unlock again."
+
+
+def disk_full(*args, **kwargs):
+    raise sqlite3.OperationalError("disk full")
+
+
+def write_25(store):
+    """2.5 tables with one contact, written with the store's data key, as before upgrading."""
+    with LegacyDb(store.db_path, store.vault) as db:
+        db.contact("10.0.7.1", 7000, "#FF7B72", "Old Friend")
+        db.message("2026-12-07 10:00:00", "10.0.7.1", 7000, "from 2.5")
+
+
+def test_unlocking_a_25_database_converts_it(tk_root, parts, monkeypatch):
+    lock, content, _, store = parts
+    write_25(store)
+    store.vault = None  # as after a restart
+    shown, real_open = [], store.open
+
+    def open_(vault):  # what the message line says while the conversion runs
+        shown.append(str(lock._error.cget("text")))
+        return real_open(vault)
+
+    monkeypatch.setattr(store, "open", open_)
+    lock.start()
+    assert lock.try_unlock(PW) is True
+    tk_root.update()
+    assert shown == [SECURING] and SECURING == "Securing your history…"
+    assert content.winfo_ismapped() and not lock.is_locked
+    assert lock.take_notice() == UPGRADED
+    assert lock.take_notice() is None  # once
+    assert [c.nickname for c in store.connections()] == ["Old Friend"]
+    assert not needs_upgrade(store.db_path)
+    lock.lock()
+    assert lock.try_unlock(PW) is True  # later unlocks don't open the store again
+    assert shown == [SECURING] and lock.take_notice() is None
+
+
+def test_unlock_without_old_tables_has_no_notice(tk_root, parts):
+    lock, _, _, store = parts
+    store.vault = None
+    lock.start()
+    assert lock.try_unlock(PW) is True
+    assert store.vault is not None
+    assert lock.take_notice() is None
+
+
+def test_failed_conversion_stays_locked(tk_root, parts, monkeypatch):
+    lock, content, _, store = parts
+    write_25(store)
+    store.vault = None
+    real_seal = RowCipher.seal
+    monkeypatch.setattr(RowCipher, "seal", disk_full)
+    lock.start()
+    assert lock.try_unlock(PW) is False
+    tk_root.update()
+    assert lock.is_locked and not content.winfo_ismapped()
+    assert str(lock._error.cget("text")) == FAILED
+    assert str(lock._entry["state"]) == "normal"  # no back-off: the password was right
+    assert lock._failures == 0 and lock._backoff_job is None
+    assert lock._entry.get() == ""
+    assert store.vault is None and lock.take_notice() is None
+    assert needs_upgrade(store.db_path)
+    monkeypatch.setattr(RowCipher, "seal", real_seal)
+    assert lock.try_unlock(PW) is True  # the next unlock converts
+    assert lock.take_notice() == UPGRADED
+    assert [c.nickname for c in store.connections()] == ["Old Friend"]
+
+
+def test_create_password_converts_a_reset_25_database(tk_root, parts):
+    lock, _, _, store = parts
+    fresh(store)
+    with LegacyDb(store.db_path) as db:  # what 2.5's "Forgot password?" left: addresses and colors
+        db.contact("10.0.7.2", 7000, "#FF7B72")
+        db.contact("example.org", 7001, "#79C0FF")
+    lock.start()
+    assert lock._create_view.winfo_manager() == "grid"
+    assert lock.create_password(PW, PW) is None
+    assert not lock.is_locked
+    assert store.connections() == [Connection("10.0.7.2", 7000, "#FF7B72"),
+                                   Connection("example.org", 7001, "#79C0FF")]
+    assert lock.take_notice() == UPGRADED
+    assert not needs_upgrade(store.db_path)
+
+
+def test_create_password_whose_conversion_fails_asks_to_unlock_again(tk_root, parts, monkeypatch):
+    lock, content, _, store = parts
+    fresh(store)
+    with LegacyDb(store.db_path) as db:
+        db.contact("10.0.7.2", 7000, "#FF7B72")
+    real_seal = RowCipher.seal
+    monkeypatch.setattr(RowCipher, "seal", disk_full)
+    lock.start()
+    assert lock.create_password(PW, PW) == FAILED
+    tk_root.update()
+    assert lock.is_locked and not content.winfo_ismapped() and store.vault is None
+    # The password is set, so the lock view asks for it, as after a restart.
+    assert lock._lock_view.winfo_manager() == "grid" and lock._create_view.winfo_manager() == ""
+    assert str(lock._error.cget("text")) == FAILED
+    monkeypatch.setattr(RowCipher, "seal", real_seal)
+    assert lock.try_unlock(PW) is True
+    assert lock.take_notice() == UPGRADED
+    assert [c.key for c in store.connections()] == ["10.0.7.2:7000"]
 
 
 def test_reset_failing_before_anything_is_deleted_stays_locked(tk_root, store, monkeypatch):

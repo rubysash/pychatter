@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import TEST_PW as PW
+from legacy_db import LegacyDb
 from test_app import StubSounds, _close, log_text, pump, settle, show
 
 from chatter import messaging
@@ -14,6 +15,7 @@ from chatter.connection_list import ALL_LOGS
 from chatter.encryption_badge import ALL_TEXT
 from chatter.network import send_message
 from chatter.storage import Message
+from chatter.upgrade import UPGRADED
 from chatter.vault import DB_KEY_SETTING
 from chatter.widgets import NO_RECIPIENT
 
@@ -302,6 +304,20 @@ def test_unlock_loads_data(make_app, store):
     app.lock.lock()
     assert app.lock.try_unlock(PW)  # a later unlock does not load again
     assert app.connection_list.row_names() == [ALL_LOGS, "Alice"]
+
+
+def test_unlocking_a_25_database_shows_the_notice(make_app, store):
+    with LegacyDb(store.db_path, store.vault) as db:  # 2.5 tables, the same data key
+        db.contact("10.0.4.5", 7000, "#FF7B72", "Old Friend")
+        db.message("2026-12-07 10:00:00", "10.0.4.5", 7000, "from 2.5")
+    app = make_app()
+    assert app.lock.try_unlock(PW)
+    text = log_text(app)
+    assert "Old Friend: from 2.5" in text
+    assert UPGRADED in text
+    assert text.index("Old Friend: from 2.5") < text.index(UPGRADED)  # after the first redraw
+    assert app.connection_list.row_names() == [ALL_LOGS, "Old Friend"]
+    assert app.lock.take_notice() is None  # the app took it
 
 
 def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch):

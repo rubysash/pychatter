@@ -595,7 +595,9 @@ class ChatApp:
     def _on_unlock(self) -> None:
         """Read connections and messages and start the server, the first time the
         vault is open only (later unlocks find them loaded; the server kept saving
-        while locked). A server that can't start says so in the log, no pop-up."""
+        while locked). A server that can't start says so in the log, no pop-up; so does
+        the conversion of a 2.5 database at that unlock."""
+        notice = self.lock.take_notice()  # only the first open converts
         self._search_cache = None  # what can be decrypted may have changed with no row changing
         if self._loaded:
             return
@@ -608,6 +610,8 @@ class ChatApp:
         except sqlite3.Error as e:
             print(f"Could not prune message ids: {e}", file=sys.stderr)
         self.select_log_filter(None)
+        if notice:  # after the redraw, which would wipe it
+            self.log_view.append_notice(notice)
         if not self.server_control.is_running:  # after the redraw, which would wipe its notice
             error = self.server_control.start()
             if error:

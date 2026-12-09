@@ -5,7 +5,7 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import simpledialog, ttk
 
-from chatter import auth, crypto
+from chatter import auth, crypto, upgrade
 from chatter.config import APP_TITLE, HINT_FONT
 from chatter.storage import V1_NOTE_SETTING, ChatStore, ResetScrubError
 from chatter.vault import DB_KEY_SETTING, Vault
@@ -23,6 +23,8 @@ ENCRYPTION_HINT = ("Your chat history is encrypted with this password. "
 RESET_WARNING = ("Resetting permanently deletes all contacts, chat history, nicknames and connection "
                  "passwords. They cannot be recovered.\n\nType RESET to continue.")
 SCRUB_FAILED = "History deleted, but old encrypted data may remain in the file's free space"
+SECURING = "Securing your history…"
+UPGRADE_FAILED = "Couldn't secure your history: {error}. Free some disk space and unlock again."
 
 
 def parse_idle_ms(raw: object) -> int:
@@ -56,6 +58,7 @@ class LockScreen:
         self._on_reset = on_reset
         self._ask_reset = ask_reset or self._ask_reset_dialog
         self._locked, self._failures, self._prior_focus = False, 0, ""
+        self._notice: str | None = None  # from opening the store, for the log (take_notice)
         self._idle_job: str | None = None
         self._backoff_job: str | None = None
         self._bindings: list[tuple[str, str]] = []
@@ -90,8 +93,11 @@ class LockScreen:
     def try_unlock(self, password: str) -> bool:
         vault = Vault.unlock(password, self._store.get_setting(DB_KEY_SETTING))
         if vault is not None:
-            if self._store.vault is None:
-                self._store.vault = vault
+            # The first unlock opens the store; a failed conversion keeps it locked, with no
+            # back-off (the password was right).
+            if self._store.vault is None and not self._open_store(vault, self._error):
+                self._entry.delete(0, "end")
+                return False
             self._unlock()
             if self._on_unlock:
                 self._on_unlock()
@@ -102,13 +108,26 @@ class LockScreen:
         self._begin_backoff(auth.backoff_seconds(self._failures))
         return False
 
+    def take_notice(self) -> str | None:
+        """The notice from opening the store (a conversion's) for the log, once."""
+        notice, self._notice = self._notice, None
+        return notice
+
     def create_password(self, password: str, confirm: str) -> str | None:
         error = crypto.validate_password(password, confirm)
         if error:
             return error
         vault, setting = Vault.create(password)
         self._store.set_setting(DB_KEY_SETTING, setting)
-        self._store.vault = vault
+        if not self._open_store(vault, self._create_error):
+            # The password is set now, so the lock view asks for it, as after a restart.
+            failure = str(self._create_error.cget("text"))
+            self._clear_entries()
+            self._create_error.configure(text="")
+            self._show_view(False)
+            self._error.configure(text=failure)
+            self._entry.focus_set()
+            return failure
         self._delete_v1_note()
         self._unlock()
         if self._on_unlock:
@@ -150,6 +169,25 @@ class LockScreen:
             self._create_error.configure(text=scrub_error)
             self._show_view(True)
             self._create_entries[0].focus_set()
+        return True
+
+    def _open_store(self, vault: Vault, line: ttk.Label) -> bool:
+        """Open the store with `vault`, converting a 2.5 database first (chatter.upgrade);
+        `line` is the message line of the view on screen. False, with the reason on that
+        line, when the conversion fails (nothing changed then)."""
+        try:
+            converting = upgrade.needs_upgrade(self._store.db_path)
+        except Exception:
+            converting = True  # open() fails too and says why
+        if converting:
+            line.configure(text=SECURING)
+            self._root.update_idletasks()  # paint it: the conversion holds the Tk thread
+        try:
+            self._notice = self._store.open(vault)
+        except upgrade.UpgradeError as e:
+            line.configure(text=UPGRADE_FAILED.format(error=e))
+            return False
+        line.configure(text="")
         return True
 
     def _ask_reset_dialog(self) -> bool:
