@@ -19,6 +19,8 @@ a name in the log shows when the message was sent and from which IP.*
 - Privacy at rest: contacts' addresses and every message's time and direction are encrypted on disk too,
   so a copy of `chat_app.db` doesn't say who you talk to or when. Per-contact auto-delete of old messages,
   **Keep** for messages you want to hold on to, and **Settings > Erase everything…**.
+- **Send files** to a contact with a password: 📎 **Attach…** or Ctrl+V for a screenshot. Images show a
+  thumbnail in the log, other files get **Save as…**; received files are stored encrypted (see Send files).
 - A lock or biohazard icon on every connection, plus the badge next to Lock.
 - The server starts by itself when you unlock (saved port, default 6443); **Settings > Server…** and
   **Settings > Add Connection…** replace the old bottom row.
@@ -34,13 +36,13 @@ a name in the log shows when the message was sent and from which IP.*
 
 ## What's next
 
-1. **Send files** to a connection, in pieces, encrypted like messages (over Direct connections first).
-2. Remove the visible `PCE2` marker from messages and pad message sizes, so length and format reveal less.
-3. **Relay mode** (last): per connection, choose Direct or Relay. A Relay connection goes through a small
+1. Remove the visible `PCE2` marker from messages (and `PCF1` from file connections) and pad message sizes,
+   so length and format reveal less.
+2. **Relay mode** (last): per connection, choose Direct or Relay. A Relay connection goes through a small
    Cloudflare relay you host, so neither side needs a port forward, messages arrive in real time and wait
    while the other person is offline. Encrypted end to end; the relay only sees scrambled data. Comes
    with a diagram and setup instructions. Files can then also go through the relay.
-4. Small fix: the header can lose a few pixels at 200% display scaling and the minimum window width.
+3. Small fix: the header can lose a few pixels at 200% display scaling and the minimum window width.
 
 ## etc
 
@@ -56,7 +58,9 @@ a name in the log shows when the message was sent and from which IP.*
   (themes, font sizes, saved preferences), the lock screen (`auth.py`, `lock_screen.py`, `lock_settings.py`),
   encryption (`crypto.py` AES-GCM and scrypt, `vault.py` the key that protects `chat_app.db`, `wire.py` the
   encrypted message format, `keyring.py` connection passwords for the network threads),
-  plus the UI pieces (`log_view.py`, `connection_list.py`, `server_control.py`,
+  files (`files.py` file lines, offers and the accept rules, `transfer.py` file connections, `file_store.py`
+  the encrypted stored files, `thumbs.py` thumbnails), plus the UI pieces (`log_view.py`, `file_line.py`,
+  `file_viewer.py`, `file_dialogs.py`, `connection_list.py`, `server_control.py`,
   `server_dialog.py`, `add_connection_dialog.py`, `password_dialog.py`, `encryption_badge.py`, `menus.py`,
   `widgets.py`, ...)
 - `tests/` - pytest suite
@@ -166,6 +170,50 @@ locked PC can do this: it destroys the history without revealing it.
 - **Who you send to** is shown as "To: name" under the message box: the connection you clicked in the
   list, or the sender of a message you clicked in the log. Showing all messages keeps the last one.
 
+## Send files
+
+Photos, screenshots and other files go straight to the other person's server, encrypted end to end like
+messages. Each file is a line in the log at the moment it was sent. Files only go between contacts with a
+connection password (both sides need 2.7.0); senders who aren't your contacts are refused.
+
+- **Send** with **📎 Attach…** next to Send: pick a file and it goes to the connection shown as "To: …"
+  under the message box. Attach… is greyed out until that connection has a password (hover it to see why).
+  The file is read from where it is, never copied, so leave it alone until it's sent: if it changes or
+  disappears, the transfer fails with `the file changed` or `the file is gone`. Files can be up to 32 GB.
+- **Screenshots:** with an image on the clipboard (e.g. after Win+Shift+S), press **Ctrl+V** in the message
+  box. PyChatter asks "Send this screenshot to <name>?" with a small preview (Enter sends, Escape cancels)
+  and sends it as `screenshot-<date>-<time>.png`. Text on the clipboard pastes as usual. A screenshot has no
+  file of its own, so your copy is kept encrypted in `files/`, like a received file.
+- **The line** reads like a message line (→ for yours, the name in the contact's color, ★ when kept),
+  then 📎, the file name, the size and where it is: `preparing…` (your side checks the file first),
+  `waiting for <name> to accept · Cancel`, `Accept · Decline`, `sending N% · Cancel` or `receiving N% ·
+  Cancel`, `interrupted · Resume`, `sent`, `Save as…`, `declined`, `cancelled`, `failed: <reason>`,
+  `not accepted` or `deleted`. Images show a thumbnail under the line.
+- **Accept rules:** a file downloads by itself when it is at most **200 MB**, fewer than **10** files from
+  that contact have downloaded by themselves today, and at least 1 GB of disk space would be left. Anything
+  else waits for **Accept** or **Decline** on its line. Change both numbers in **Settings > Files…** (0 MB:
+  every file waits). Files you accept by hand don't count towards the 10.
+- **Interrupted:** if the connection drops, the sender tries again a few times; then both lines show
+  `interrupted · Resume`. **Resume** on either side carries on from the first missing piece, also after a
+  restart.
+- **Save as…** on a received file decrypts it to where you choose (the line shows `saving N%` for big
+  files); the log says `Saved <name>` when it's done.
+- **Viewer:** click a thumbnail to open the image scaled to fit the screen, decrypted in memory only (never
+  written to a temporary file), with **Save as…**. Escape closes it.
+- **Delete file:** right-click a file line and choose **Delete file**. The stored file is deleted and the
+  line stays, reading `deleted`. A file still waiting or transferring is declined or cancelled first. A kept
+  (★) file asks before it goes.
+- **Keep (never auto-delete)** works on file lines as on messages.
+- **Where they're kept:** received files and your screenshots are stored encrypted in a `files` folder next
+  to `chat_app.db`, each under its own random key, which is kept inside the file's encrypted line in
+  `chat_app.db`. They never exist unencrypted on your disk unless you **Save as…**. Auto-delete, Delete Logs,
+  Erase everything and Forgot password? delete them with their lines.
+- **What the other side is told:** only your own **Decline**, **Cancel** or **Delete file** on a file that
+  is still waiting or transferring. Auto-delete, Delete Logs, Erase everything and Forgot password? send
+  nothing; an offer nobody answers shows `not accepted` on the sender's side after 30 days.
+- **Direct only** for now, like messages: the other person's server must be reachable (see Connecting to
+  someone). Relay mode (planned) will carry files too.
+
 ## Settings menu
 
 - **Add Connection…** (see Connections) and **Server…** (port, start/stop; the port is saved when you
@@ -175,7 +223,8 @@ locked PC can do this: it destroys the history without revealing it.
   ![Server dialog](docs/images/server-dialog.png)
   ![Add Connection dialog](docs/images/add-connection-dialog.png)
 - **Lock Settings…** (see Lock screen).
-- **Auto-delete…** and **Erase everything…** (see Privacy). Both do nothing while the app is locked.
+- **Auto-delete…** and **Erase everything…** (see Privacy), and **Files…**, the automatic-download limits
+  (see Send files). They do nothing while the app is locked.
 - **Theme**: four dark (Darkly, the default, Superhero, Cyborg, Solar) and four light themes (Flatly,
   Litera, Cosmo, Yeti). Connection colors are darkened on light themes so they stay readable (WCAG AA).
 - **Log Font Size** and **Connections Font Size** (8-20).
@@ -189,9 +238,11 @@ nicknames, connection passwords and auto-delete settings; every message's text, 
 and the IP and port it came from; and the recent message ids PyChatter keeps to spot repeated messages,
 with the times they were seen. All of it is encrypted with the key your lock password protects. **What
 still shows** to someone who copies `chat_app.db` without the password: how many contacts and messages
-there are, their rough sizes, and which messages belong to the same (unnamed) contact. Your settings are
-not encrypted: theme, font sizes, server port, divider width, the idle-lock minutes, the Unknown
-senders auto-delete days and the name of the v1 backup file (if there is one).
+there are, their rough sizes, and which messages belong to the same (unnamed) contact. A file's line is a
+larger row than a message's (it carries the file's details and thumbnail), and `files/` holds one opaque file
+with a random name per stored file, its size showing roughly the file's size. Your settings are not
+encrypted: theme, font sizes, server port, divider width, the idle-lock minutes, the Unknown senders
+auto-delete days, the Files… limits and the name of the v1 backup file (if there is one).
 
 **Auto-delete.** Right-click a contact and choose **Auto-delete…** to delete its messages once they are
 older than a number of days (1-3650; 0 means never, the default). **Settings > Auto-delete…** lists every
@@ -236,8 +287,24 @@ anyone who sees the lookup what it is. Use something neutral.
 
 **What someone watching sees in Direct mode.** The message content is encrypted (when the connection has a
 password). But anyone watching the network (your ISP, the owner of the network you're on) can see that your
-IP is talking to theirs, when, and roughly how much. Encrypted DNS hides the name you looked up, not who you
-then connect to. Relay mode (planned) will hide who you talk to from your own network.
+IP is talking to theirs, when, and roughly how much. A file goes over a connection of its own that starts
+with a visible `PCF1` marker, and its size shows roughly the file's size. Encrypted DNS hides the name you
+looked up, not who you then connect to. Relay mode (planned) will hide who you talk to from your own network.
+
+## Changes in 2.7.0
+
+- **Send files** to a contact with a password (see Send files): **📎 Attach…** next to Send, or **Ctrl+V**
+  in the message box to send a screenshot from the clipboard after a preview.
+- **File lines in the log** with the name, size and state; thumbnails for images, which open in a viewer;
+  **Accept · Decline**, progress with **Cancel**, **Resume** after a dropped connection or a restart, and
+  **Save as…**. Right-click a file line for **Delete file** (the line stays) and **Keep (never
+  auto-delete)**.
+- Files up to 200 MB download by themselves, at most 10 per contact per day; bigger ones wait for Accept.
+  Change both in the new **Settings > Files…**.
+- Received files and your screenshots are stored encrypted in `files/` next to `chat_app.db`, and
+  auto-delete, Delete Logs, Erase everything and Forgot password? delete them with their lines, telling the
+  other side nothing.
+- Files go Direct only, and both sides need 2.7.0.
 
 ## Changes in 2.6.1
 

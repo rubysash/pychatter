@@ -5,9 +5,12 @@ import sqlite3
 import sys
 import time
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from collections.abc import Callable
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import ttkbootstrap as tb
+from PIL import Image, ImageGrab
 
 from chatter import crypto
 from chatter.add_connection_dialog import AddConnectionDialog
@@ -22,6 +25,9 @@ from chatter.connections import Connections
 from chatter.dialogs import Dialogs
 from chatter.encryption_badge import EncryptionBadge
 from chatter.erase_dialog import EraseDialog
+from chatter.file_dialogs import FilesDialog, ScreenshotDialog
+from chatter.file_viewer import ImageViewer
+from chatter.files import FileManager
 from chatter.firewall_help import FirewallHelpDialog
 from chatter.icons import IconCache
 from chatter.keyring import Decoded, KeyRing, UnreadablePasswordError
@@ -29,7 +35,7 @@ from chatter.lock_screen import INCORRECT, SCRUB_FAILED, LockScreen
 from chatter.lock_settings import LockSettingsDialog
 from chatter.log_view import LogView
 from chatter.menus import SettingsMenu, command_menu, install_menubar
-from chatter.messaging import MessageEvents
+from chatter.messaging import FILE_EVENT_KINDS, MessageEvents
 from chatter.network import ChatServer
 from chatter.password_dialog import PasswordDialog
 from chatter.resolver import Resolver
@@ -46,6 +52,7 @@ from chatter.theme import (
     current_palette,
     frame_bg,
 )
+from chatter.thumbs import load_image, png_bytes
 from chatter.title_flasher import TitleFlasher
 from chatter.tooltip import Tooltip
 from chatter.vault import DB_KEY_SETTING, Vault
@@ -82,7 +89,11 @@ class ChatApp:
         self.resolver = resolver or Resolver()  # hostname contacts' IPs, looked up only when needed
         self.keyring = KeyRing(self.resolver)  # connection passwords for the network threads
         self.events = MessageEvents(self.keyring)
-        self.server = ChatServer(self.events.received, self.events.server_error)
+        # File lines and transfers; its registry takes the server's file connections.
+        self.files = FileManager(store, self.keyring, self.events, lambda key: self.connections.name_for(key))
+        self._file_problems: list[str] = []  # FileManager calls that failed, for the log (see _file_call)
+        self.server = ChatServer(self.events.received, self.events.server_error,
+                                 on_file=self.files.registry.handle_connection)
         self.flasher = TitleFlasher(root, APP_TITLE)
         self.dialogs = Dialogs()
         self.prefs = Preferences(store)
@@ -108,6 +119,7 @@ class ChatApp:
             keyring=self.keyring, on_reload=self._on_connections_reloaded)
         apply_theme(self.prefs.theme)  # before any widget exists
         self._build()
+        self._update_recipient()  # nobody yet: Attach… starts disabled
         self.connections.attach(self.connection_list)
         self.set_log_font_size(self.prefs.log_font_size)
         self.set_list_font_size(self.prefs.list_font_size)
@@ -238,9 +250,10 @@ class ChatApp:
         search_row.bind("<Configure>", lambda e: self.connection_list.grid_rowconfigure(
             0, minsize=e.height + SEARCH_GAP))
         self.log_view = LogView(body, self._on_log_peer_click, on_need_more=self.refresh,
-                                on_keep=self.set_keep)
+                                on_keep=self.set_keep, on_file_action=self.on_file_action,
+                                on_delete_file=self.on_delete_file)
         self.log_view.grid(row=1, column=0, sticky="nsew")
-        self.message_input = MessageInput(body, self.send)
+        self.message_input = MessageInput(body, self.send, on_attach=self.attach, on_paste=self.paste_image)
         self.message_input.grid(row=2, column=0, columnspan=2, pady=(8, 0), sticky="ew")
 
     def _add_tooltip(self, text: str, icon: ttk.Label, entry: ttk.Entry) -> Tooltip:
@@ -312,7 +325,7 @@ class ChatApp:
             menubar, theme=self.prefs.theme, log_font_size=self.prefs.log_font_size,
             list_font_size=self.prefs.list_font_size, on_add_connection=self.open_add_connection,
             on_server=self.open_server_dialog, on_lock_settings=self.open_lock_settings,
-            on_auto_delete=self.open_auto_delete, on_files=lambda: None,
+            on_auto_delete=self.open_auto_delete, on_files=self.open_files_settings,
             on_erase=self.open_erase, on_theme=self.set_theme,
             on_log_font_size=self.set_log_font_size, on_list_font_size=self.set_list_font_size)
         return self.settings_menu
@@ -451,12 +464,19 @@ class ChatApp:
         self.auto_delete.run()
 
     def _on_auto_deleted(self, removed: int) -> None:
-        """A run finished: show what it deleted, with one notice."""
-        if not removed or self.store.vault is None:
+        """A run finished (every hour, so unanswered offers expire here too): stop and forget
+        the files of deleted rows, then show what it deleted, with one notice."""
+        if self.store.vault is None:  # a reset meanwhile: FileManager has forgotten everything
             return
-        if not self.freeze.get():
-            self.refresh()
-        self.log_view.append_notice(removed_notice(removed))  # after the redraw, which would wipe it
+        self._file_call(self.files.prune)
+        self._file_call(self.files.expire, datetime.datetime.now())
+        notices = self._take_file_notices()
+        if removed:
+            if not self.freeze.get():
+                self.refresh()
+            notices.insert(0, removed_notice(removed))
+        for text in notices:  # after the redraw, which would wipe them
+            self.log_view.append_notice(text)
 
     # Erase everything: only while unlocked, and only after the lock password.
     def open_erase(self) -> EraseDialog | None:
@@ -486,12 +506,18 @@ class ChatApp:
         self.auto_delete.stop()
         self.server_control.stop()
         problems = []
+        # Transfers and saves stop before files/ goes (stopping the server leaves running file
+        # connections alone); nothing is sent to anyone.
+        self.files.forget()
         try:
             self.store.erase_everything(vault, wrapped)
         except ResetScrubError as e:  # erased; only the file scrub failed
             problems.append(f"{SCRUB_FAILED} ({e})")
         except Exception as e:  # nothing was erased: carry on as before
+            self._file_call(self.files.load)  # the stopped transfers show interrupted (Resume)
             self._restart_after_erase(was_running)
+            for text in self._take_file_notices():
+                self.log_view.append_notice(text)
             return f"Erase failed: {e}"
         # As at a reset: queued events are never saved, queued sends never sent, and the
         # outcome of a send or lookup still in flight is discarded when it arrives. Only
@@ -548,12 +574,147 @@ class ChatApp:
         self._update_recipient()
 
     def _update_recipient(self) -> None:
+        """The "To: name" line under the message box, and Attach… enabled only for a password contact."""
         key = self.target
         if key is None:
             self.message_input.set_recipient(None)
-        else:
-            self.message_input.set_recipient(self.connections.name_for(key),
-                                             self.store.connection_colors().get(key))
+            self.message_input.set_attach_state(False, "Select a connection first")
+            return
+        name = self.connections.name_for(key)
+        self.message_input.set_recipient(name, self.store.connection_colors().get(key))
+        contact = next((c for c in self.store.connections() if c.key == key), None)
+        encrypted = contact is not None and contact.encrypted
+        self.message_input.set_attach_state(
+            encrypted, "" if encrypted else f"Set a password for {name} to send files")
+
+    # Files: Attach…, pasted screenshots and the file line's actions
+    def attach(self) -> None:
+        """Attach…: pick a file and offer it to the recipient."""
+        if self.lock.is_locked:
+            return
+        if self.target is None:
+            messagebox.showerror("Error", "Select who to send to in the Connections list first.")
+            return
+        target = self.target
+        path = filedialog.askopenfilename(parent=self.root)
+        if not path or self.lock.is_locked:  # cancelled, or the idle lock fired meanwhile
+            return
+        error = self._file_call(self.files.send_file, target, Path(path))
+        if error:
+            messagebox.showerror("Error", error)
+        self._redraw_files()
+
+    def paste_image(self) -> bool:
+        """Ctrl+V in the message box: an image on the clipboard asks "Send this screenshot to
+        <name>?". False (paste the text as usual) when the clipboard holds no image."""
+        try:
+            image = ImageGrab.grabclipboard()
+        except OSError:  # the clipboard can't be read
+            return False
+        if not isinstance(image, Image.Image) or self.lock.is_locked:
+            return False
+        target = self.target
+        if target is None:
+            messagebox.showerror("Error", "Select who to send to in the Connections list first.")
+            return True
+        name = self.connections.name_for(target)
+        contact = next((c for c in self.store.connections() if c.key == target), None)
+        if contact is None or not contact.encrypted:
+            messagebox.showerror("Error", f"Set a password for {name} to send files")
+            return True
+        dialog = self._open_fresh("screenshot", lambda: ScreenshotDialog(
+            self.root, name, image, on_send=lambda: self._send_screenshot(target, image)))
+        dialog.send_button.focus_set()  # Return sends the screenshot, not the draft in the message box
+        return True
+
+    def _send_screenshot(self, target: str, image: Image.Image) -> None:
+        if self.lock.is_locked:
+            return
+        error = self._file_call(self.files.send_screenshot, target, png_bytes(image))
+        if error:
+            messagebox.showerror("Error", error)
+        self._redraw_files()
+
+    def _open_fresh(self, key: str, make: Callable[[], tk.Toplevel]) -> tk.Toplevel:
+        """Open the `key` dialog, replacing one already open (it shows another image)."""
+        current = self.dialogs.get(key)
+        if current is not None and current.winfo_exists():
+            current.destroy()
+        return self.dialogs.open(key, make)
+
+    def on_file_action(self, message: Message, action: str) -> None:
+        """A click on a file line's Accept, Decline, Cancel, Resume, Save as… or thumbnail."""
+        if self.lock.is_locked or message.file is None:
+            return
+        file_id = message.file.id
+        if action == "view":
+            self._view_file(message)
+            return  # nothing changed: no redraw (which would also show the viewer at once)
+        if action in ("accept", "decline", "cancel", "resume"):
+            self._file_call(getattr(self.files, action), file_id)
+        elif action == "save":
+            dest = filedialog.asksaveasfilename(parent=self.root, initialfile=message.file.name)
+            if dest and not self.lock.is_locked:
+                self._file_call(self.files.save_as, file_id, Path(dest))
+        self._redraw_files()
+
+    def _view_file(self, message: Message) -> None:
+        """Open the image in the viewer, decrypted in memory only; nothing for a non-image."""
+        data = self._file_call(self.files.open_bytes, message.file.id)
+        image = load_image(data) if data is not None else None
+        if image is None:
+            return
+        viewer = self._open_fresh("viewer", lambda: ImageViewer(
+            self.root, message.file.name, image, on_save=lambda: self.on_file_action(message, "save")))
+        viewer.save_button.focus_set()  # Return and Escape go to the viewer, not the message box
+
+    def on_delete_file(self, message: Message) -> None:
+        """Right-click > Delete file: the stored file goes, the line stays (a kept file asks first)."""
+        if self.lock.is_locked or message.file is None or message.id is None:
+            return
+        current = self.store.message(message.id)
+        if current is None or current.file is None:
+            return
+        question = f"Delete the kept file {current.file.name}? The line stays."
+        if current.keep and (not messagebox.askyesno("Delete file", question) or self.lock.is_locked):
+            return
+        self._file_call(self.files.delete_file, current.file.id)
+        self._redraw_files()
+
+    def open_files_settings(self) -> FilesDialog | None:
+        """Settings > Files…: the automatic-download limits (nothing while locked)."""
+        if self.lock.is_locked:
+            return None
+        return self.dialogs.open("files", lambda: FilesDialog(
+            self.root, *self.store.file_settings(), self._save_file_settings))
+
+    def _save_file_settings(self, auto_mb: int, daily: int) -> None:
+        if self.lock.is_locked:
+            return
+        try:
+            self.store.set_file_settings(auto_mb, daily)
+        except (sqlite3.Error, RuntimeError, ValueError) as e:
+            messagebox.showerror("Database Error", f"Failed to save file settings: {e}")
+
+    def _file_call(self, action: Callable, *args):
+        """Run a FileManager call from a Tk callback; a database, vault or disk problem becomes a
+        log notice (see _take_file_notices) instead of an exception escaping the callback."""
+        try:
+            return action(*args)
+        except (sqlite3.Error, RuntimeError, OSError) as e:  # RuntimeError: the vault is closed
+            self._file_problems.append(f"File action failed: {e}")
+            return None
+
+    def _take_file_notices(self) -> list[str]:
+        """What FileManager has to say, and the file calls that failed, since the last call."""
+        problems, self._file_problems = self._file_problems, []
+        return problems + self.files.take_notices()
+
+    def _redraw_files(self) -> None:
+        """After a file action: redraw, then show its notices (the redraw would wipe them)."""
+        self.refresh()
+        for text in self._take_file_notices():
+            self.log_view.append_notice(text)
 
     def _unreadable_text(self, key: str) -> str:
         return (f"Can't read the saved password for {self.connections.name_for(key)}: "
@@ -583,12 +744,27 @@ class ChatApp:
             if kind == "resolved":  # a hostname was looked up for a retry
                 retries.append(payload)
                 continue
+            # File controls and events are never saved as messages nor shown as send failures.
+            if kind == "control_sent":  # a sealed control's id: a copy bounced back is a repeat
+                self._remember_id(rest[0], datetime.datetime.now().strftime(TIME_FORMAT))
+                saved = True
+                continue
+            if kind in FILE_EVENT_KINDS:  # transfer, prepare and save events, and control_failed
+                self._file_call(self.files.on_event, kind, payload, *rest)
+                saved = True  # the line's state or progress may have changed
+                continue
             if kind == "received":
                 drop, forget_old = self._check_received(payload, rest[0])
                 if drop:
                     notices.append(drop)
                     continue
                 reload = forget_old or reload
+                if rest[0].control is not None:  # a file offer, accept, decline or cancel
+                    if self._file_call(self.files.on_control, payload, rest[0]):  # a new offer
+                        self.sounds.play("received")
+                        self.flasher.start()
+                    saved = True
+                    continue
             problem = self._save(payload)  # one bad save doesn't drop the rest of the batch
             saved = saved or problem is None
             if problem:
@@ -606,6 +782,7 @@ class ChatApp:
             self.connections.reload()
         if saved and not self.freeze.get():
             self.refresh()
+        notices += self._take_file_notices()  # after the redraw too
         for text in notices:
             self.log_view.append_notice(text)
         for message, error in failures:
@@ -687,7 +864,9 @@ class ChatApp:
                 continue
             port = decoded.port  # the contact's saved port
             try:
-                if decoded.msg_id and self._is_seen(decoded.msg_id):
+                if decoded.control is not None:  # a file control too late to act on: not a message
+                    self.store.delete_message(message.id)
+                elif decoded.msg_id and self._is_seen(decoded.msg_id):
                     self.store.delete_message(message.id)
                     name = self._sender_name(decoded.peer, decoded.conn_key)
                     notice = f"Ignored a repeated message from {name}"
@@ -734,14 +913,15 @@ class ChatApp:
         self._loaded = True
         self.connections.repair_colors()
         self.connections.reload()
+        self._file_call(self.files.load)  # file lines; transfers cut off by the last quit are interrupted
         cutoff = datetime.datetime.now() - datetime.timedelta(days=SEEN_DAYS)
         try:
             self.store.prune_seen(cutoff.strftime(TIME_FORMAT))
         except sqlite3.Error as e:
             print(f"Could not prune message ids: {e}", file=sys.stderr)
         self.select_log_filter(None)
-        if notice:  # after the redraw, which would wipe it
-            self.log_view.append_notice(notice)
+        for text in ([notice] if notice else []) + self._take_file_notices():  # after the redraw
+            self.log_view.append_notice(text)
         if not self.server_control.is_running:  # after the redraw, which would wipe its notice
             error = self.server_control.start()
             if error:
@@ -754,6 +934,7 @@ class ChatApp:
         starts the server and auto-delete again."""
         self.server_control.stop()
         self.auto_delete.stop()
+        self.files.forget()  # transfers and saves stop (the server leaves file connections running)
         # Queued events have no vault to be saved in; sends from before the reset are
         # dropped, and the outcome of one still in flight is discarded when it arrives.
         self.events.forget_sends()
@@ -774,6 +955,7 @@ class ChatApp:
 
     def _on_connections_reloaded(self, conns: list[Connection]) -> None:
         self.badge.set_state(all(c.encrypted for c in conns))
+        self._update_recipient()  # the recipient's password may have been set or removed
 
     def _toggle_flash(self) -> None:
         """Unencrypted rows and the badge alternate every FLASH_MS, in step."""
@@ -840,7 +1022,7 @@ class ChatApp:
             messages = [] if gone else self.store.messages(peer=address, limit=self.log_view.limit)
         self.log_view.show(messages, {c.key: c.color for c in conns},
                            {c.key: c.nickname for c in conns if c.nickname}, {c.key: c.ip for c in conns},
-                           highlight=self._log_needle)
+                           highlight=self._log_needle, live=self.files.live())
         if total != self._match_total:
             self._match_total = total
             self._update_heading()
@@ -902,6 +1084,7 @@ class ChatApp:
                 or self.lock.is_locked):  # the idle lock fired while the dialog was open
             return
         self.store.delete_messages_for_peer(address)  # every port for this address
+        self._file_call(self.files.prune)  # their transfers stop, telling no one
         self.log_view.clear()
         self.log_heading.config(text="Logs for: None")
         messagebox.showinfo("Logs Deleted", f"All logs for {label} have been deleted.")
@@ -929,15 +1112,20 @@ class ChatApp:
 
     # Shutdown
     def close(self) -> None:
-        """Stop the server, finish in-flight sends, save what is still queued
-        (sends that missed the deadline as failures), then stop the lock screen,
+        """Stop the server, finish in-flight sends, stop file transfers and saves, save what is
+        still queued (sends that missed the deadline as failures), then stop the lock screen,
         cancel the timers and remove the root bindings and the Freeze trace.
         Safe to call twice and after the window has been destroyed."""
         self.server.stop()
         self.events.join_senders(SEND_JOIN_SECONDS)
+        self.files.close(SEND_JOIN_SECONDS)  # the server leaves running file connections to it
         for kind, payload, *rest in self.events.take():  # saves only: the window may be gone
-            if kind in ("server_error", "resolved") or (
-                    kind == "received" and self._check_received(payload, rest[0])[0]):
+            if kind == "control_sent":
+                self._remember_id(rest[0], datetime.datetime.now().strftime(TIME_FORMAT))
+                continue
+            if kind in ("server_error", "resolved", *FILE_EVENT_KINDS) or (
+                    kind == "received" and (rest[0].control is not None  # file controls aren't saved
+                                            or self._check_received(payload, rest[0])[0])):
                 continue  # repeats and old messages are dropped here too
             if kind == "sent" and rest[0]:
                 self._remember_id(rest[0], payload.timestamp)
