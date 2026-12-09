@@ -19,6 +19,9 @@ _NEAR_TOP = 0.1
 _EXPANDED_LIMIT = 500
 _SUFFIXES = {"failure": " (FAILED)", "unencrypted": "  (not encrypted)"}
 MATCH_TAG = "match"
+KEEP_TAG = "keep"
+KEEP_MARK = "★ "
+KEEP_LABEL = "Keep (never auto-delete)"
 # Search matches: dark text on amber, readable on every theme (contrast about 13:1).
 _MATCH_BG = "#F2CC60"
 _MATCH_FG = "#000000"
@@ -35,10 +38,13 @@ class LogView(ttk.Frame):
     came from). Clicking a message calls `on_peer_click(peer)`."""
 
     def __init__(self, parent, on_peer_click: Callable[[str], None],
-                 on_need_more: Callable[[], None] | None = None):
+                 on_need_more: Callable[[], None] | None = None,
+                 on_keep: Callable[[Message, bool], None] | None = None):
         super().__init__(parent)
         self._on_peer_click = on_peer_click
         self._on_need_more = on_need_more
+        self._on_keep = on_keep
+        self._menu: tk.Menu | None = None
         self.limit = 100
         self._last_key = None
         self._messages: list[Message] = []
@@ -64,6 +70,7 @@ class LogView(ttk.Frame):
         self.text.tag_configure(MATCH_TAG, background=_MATCH_BG, foreground=_MATCH_FG)
         self.set_palette(self.palette)
         self.text.bind("<Button-1>", self._on_click)
+        self.text.bind("<Button-3>", self._on_right_click)
         self.text.bind("<Motion>", self._on_motion)
         self.text.bind("<Leave>", lambda e: self.tooltip.hide())
         self.scrollbar.bind("<ButtonRelease-1>", self._on_scrollbar_release)
@@ -74,6 +81,7 @@ class LogView(ttk.Frame):
         self.text.configure(bg=palette.bg, fg=palette.fg, selectbackground=palette.select_bg)
         self.text.tag_configure("own", foreground=palette.fg)
         self.text.tag_configure("notice", foreground=palette.muted)
+        self.text.tag_configure(KEEP_TAG, foreground=palette.fg)
         self._last_key = None
 
     def set_font_size(self, size: int) -> None:
@@ -91,7 +99,7 @@ class LogView(ttk.Frame):
         Every occurrence of `highlight` (case ignored) in a message's text gets the match tag."""
         names, addresses = names or {}, addresses or {}
         key = (tuple(m.id for m in messages), tuple(sorted(colors.items())), tuple(sorted(names.items())),
-               tuple(addresses.items()), highlight)
+               tuple(addresses.items()), highlight, tuple(m.keep for m in messages))
         if key == self._last_key:
             return False
         self._last_key = key
@@ -118,6 +126,8 @@ class LogView(ttk.Frame):
             name = names.get(conn) or address_names.get(peer) or peer
             arrow = "→ " if m.direction == "out" else ""
             msg_tag = f"msg{i}"
+            if m.keep:
+                self.text.insert("end", KEEP_MARK, (KEEP_TAG, msg_tag))
             self.text.insert("end", f"{arrow}{name}", (ink, "name", msg_tag), ": ", (ink, msg_tag))
             text, suffix = m.text, _SUFFIXES.get(m.status, "")
             if m.status == "undecrypted":
@@ -184,6 +194,26 @@ class LogView(ttk.Frame):
                 return
         message, _tags = self.message_at(event.x, event.y)
         self._on_peer_click((message.peer or message.ip) if message else "")
+
+    def message_menu(self, message: Message) -> tk.Menu:
+        """The right-click menu of a message: one checkbutton, Keep (never auto-delete)."""
+        if self._menu is not None:
+            self._menu.destroy()
+        menu = self._menu = tk.Menu(self.text, tearoff=0)
+        keep = tk.BooleanVar(menu, value=message.keep)
+        menu.add_checkbutton(label=KEEP_LABEL, variable=keep,
+                             command=lambda: self._on_keep and self._on_keep(message, keep.get()))
+        return menu
+
+    def _on_right_click(self, event) -> None:
+        message, _tags = self.message_at(event.x, event.y)
+        if message is None or message.id is None:
+            return
+        menu = self.message_menu(message)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def _on_motion(self, event) -> None:
         message, tags = self.message_at(event.x, event.y)

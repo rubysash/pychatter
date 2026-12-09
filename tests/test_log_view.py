@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from chatter.colors import contrast_ratio
@@ -58,6 +60,40 @@ def test_ip_color_fallback_and_white(view):
               {"10.0.0.1:5000": RED}, addresses=ADDRS)
     assert RED in tags_at(view, "fallback")
     assert view.palette.fg in tags_at(view, "plain")
+
+
+def kept(i, text="hi"):
+    return replace(msg(i, text), keep=True)
+
+
+def test_kept_line_has_star_in_text_colour_and_unkept_has_none(view):
+    view.show([kept(1, "kept one"), msg(2, "plain one")], {"10.0.0.1:5000": RED})
+    first, second = view.text.get("1.0", "end").splitlines()[:2]
+    assert first.startswith("★ ") and not second.startswith("★")
+    assert "keep" in view.text.tag_names("1.0")
+    assert view.text.tag_cget("keep", "foreground") == view.palette.fg
+    assert "keep" not in view.text.tag_names("2.0")
+
+
+def test_toggling_keep_redraws(view):
+    view.show([msg(1)], {})
+    assert view.show([msg(1)], {}) is False
+    assert view.show([kept(1)], {}) is True
+    assert view.show([msg(1)], {}) is True
+
+
+def test_message_menu_checkbutton_reflects_keep_and_calls_back(tk_root):
+    calls = []
+    v = LogView(tk_root, lambda ip: None, on_keep=lambda m, keep: calls.append((m, keep)))
+    plain, on = msg(1), kept(2)
+    menu = v.message_menu(plain)
+    assert menu.type(0) == "checkbutton" and menu.entrycget(0, "label") == "Keep (never auto-delete)"
+    assert menu.index("end") == 0
+    menu.invoke(0)
+    assert calls == [(plain, True)]
+    menu = v.message_menu(on)
+    menu.invoke(0)  # starts checked, so it unchecks
+    assert calls[-1] == (on, False)
 
 
 def test_failed_suffix(view):

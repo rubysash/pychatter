@@ -230,7 +230,8 @@ class ChatApp:
         list_row.bind("<Configure>", lambda e: body.grid_rowconfigure(0, minsize=e.height + SEARCH_GAP))
         search_row.bind("<Configure>", lambda e: self.connection_list.grid_rowconfigure(
             0, minsize=e.height + SEARCH_GAP))
-        self.log_view = LogView(body, self._on_log_peer_click, on_need_more=self.refresh)
+        self.log_view = LogView(body, self._on_log_peer_click, on_need_more=self.refresh,
+                                on_keep=self.set_keep)
         self.log_view.grid(row=1, column=0, sticky="nsew")
         self.message_input = MessageInput(body, self.send)
         self.message_input.grid(row=2, column=0, columnspan=2, pady=(8, 0), sticky="ew")
@@ -712,6 +713,13 @@ class ChatApp:
             self._match_total = total
             self._update_heading()
 
+    def set_keep(self, message: Message, keep: bool) -> None:
+        """Mark a log message to keep (or not) and redraw."""
+        if message.id is None or self.store.vault is None:
+            return
+        self.store.set_keep(message.id, keep)
+        self.refresh()
+
     def _search_log(self, address: str | None) -> tuple[list[Message], int]:
         """The view's newest matches and their total. Searching decrypts the view's whole
         history, so it runs again only when the view, the search text or the view's rows change."""
@@ -755,6 +763,9 @@ class ChatApp:
         name = self.connections.name_for(key)
         label = address if name == key else f"{name} ({address})"
         question = f"Are you sure you want to delete all logs for {label}?"
+        if kept := self.store.count_kept(address):
+            question = (f"Are you sure you want to delete all logs for {label}, "
+                        f"including {kept} kept message{'' if kept == 1 else 's'}?")
         if (not messagebox.askyesno("Confirm Delete", question)
                 or self.lock.is_locked):  # the idle lock fired while the dialog was open
             return

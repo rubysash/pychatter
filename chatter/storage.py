@@ -50,6 +50,7 @@ class Message:
     id: int | None = None
     payload: bytes | None = None
     peer: str = ""  # the contact's address (or the sender IP); "" means the same as ip
+    keep: bool = False  # never auto-deleted (Delete Logs and Erase still remove it)
 
 
 class ResetScrubError(Exception):
@@ -124,7 +125,8 @@ def _message_data(m: Message, readable: bool = True) -> dict:
     """The blob of a message; its text is null when it is unreadable."""
     payload = base64.b64encode(m.payload).decode("ascii") if m.payload is not None else None
     return {"ts": m.timestamp, "ip": m.ip, "port": m.port, "peer": m.peer or m.ip, "dir": m.direction,
-            "status": m.status or "success", "text": m.text if readable else None, "payload": payload}
+            "status": m.status or "success", "text": m.text if readable else None, "payload": payload,
+            "keep": m.keep}
 
 
 def _message_from(row_id: int, data: dict) -> _Opened | None:
@@ -146,7 +148,8 @@ def _message_from(row_id: int, data: dict) -> _Opened | None:
     readable = isinstance(text, str)
     direction: Literal["in", "out"] = "out" if data.get("dir") == "out" else "in"
     message = Message(ts, ip, port, text if readable else UNREADABLE_TEXT, direction,
-                      str(data.get("status") or "success"), row_id, raw, str(data.get("peer") or ip))
+                      str(data.get("status") or "success"), row_id, raw, str(data.get("peer") or ip),
+                      data.get("keep") is True)
     return _Opened(message, readable)
 
 
@@ -504,6 +507,30 @@ class ChatStore:
             conn.execute(f"UPDATE {_MESSAGES} SET peer_fp = ?, data = ? WHERE id = ?",
                          (fp, rows.seal(_MESSAGES, msg_id, fp, _message_data(resolved)), msg_id))
             changed.append(msg_id)
+
+    def set_keep(self, msg_id: int, keep: bool) -> None:
+        """Mark a message to be kept (or not) by auto-delete; nothing if the row is missing or
+        won't open. An unreadable message stays unreadable (its text stays null)."""
+        with self._message_write() as (conn, rows, changed):
+            row = conn.execute(f"SELECT peer_fp, data FROM {_MESSAGES} WHERE id = ?", (msg_id,)).fetchone()
+            current = self._open_message(rows, msg_id, row[0], row[1]) if row is not None else None
+            if current is None:
+                return
+            fp = row[0]
+            data = _message_data(replace(current.message, keep=keep), current.readable)
+            conn.execute(f"UPDATE {_MESSAGES} SET data = ? WHERE id = ?",
+                         (rows.seal(_MESSAGES, msg_id, fp, data), msg_id))
+            changed.append(msg_id)
+
+    def count_kept(self, peer: str) -> int:
+        """How many of this peer's messages are marked to keep; 0 while locked."""
+        rows = self._rows
+        if rows is None:
+            return 0
+        where, args = self._peer_where(rows, peer)
+        with self._connect() as conn:
+            found = conn.execute(f"SELECT id, peer_fp, data FROM {_MESSAGES} {where}", args).fetchall()
+        return sum(o.message.keep for o in self._open_messages(rows, found))
 
     def delete_message(self, msg_id: int) -> None:
         """Delete one undecrypted message (a replay found on retry); any other row is kept."""

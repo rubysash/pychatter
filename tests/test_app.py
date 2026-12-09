@@ -1495,6 +1495,52 @@ def test_log_search_follows_view(app):
     assert heading(app) == f"{ALL_HEADING} · 2 matches"
 
 
+def test_keep_marks_the_line_and_delete_logs_asks_about_kept(app, dialogs):
+    app.add_connection("10.0.6.1", "7000", "Dan", CORAL)
+    ids = [app.store.save_message(Message(f"2026-01-01 00:00:0{i}", "10.0.6.1", 7000, f"m{i}", "in"))
+           for i in range(4)]
+    app.select_log_filter(format_key("10.0.6.1", 7000))
+    assert not any(line.startswith("★") for line in log_lines(app))
+    for mid in ids[:3]:
+        app.set_keep(next(m for m in app.store.messages() if m.id == mid), True)
+    assert [line.startswith("★ ") for line in log_lines(app)] == [True, True, True, False]
+    app.delete_logs()
+    asked = [d[2] for d in dialogs if d[0] == "askyesno"]
+    assert asked == [
+        "Are you sure you want to delete all logs for Dan (10.0.6.1), including 3 kept messages?"]
+    assert app.store.messages(peer="10.0.6.1") == []  # Delete Logs removes kept ones too
+
+
+def test_delete_logs_asks_the_plain_question_without_kept(app, dialogs):
+    app.add_connection("10.0.6.2", "7000", "Eve", SKY)
+    app.store.save_message(Message("2026-01-01 00:00:00", "10.0.6.2", 7000, "x", "in"))
+    app.select_log_filter(format_key("10.0.6.2", 7000))
+    app.delete_logs()
+    assert [d[2] for d in dialogs if d[0] == "askyesno"] == [
+        "Are you sure you want to delete all logs for Eve (10.0.6.2)?"]
+
+
+def test_one_kept_message_is_singular(app, dialogs):
+    key = format_key("10.0.6.3", 7000)
+    app.add_connection("10.0.6.3", "7000", "Fay", SKY)
+    mid = app.store.save_message(Message("2026-01-01 00:00:00", "10.0.6.3", 7000, "x", "in"))
+    app.select_log_filter(key)
+    app.set_keep(app.store.messages()[0], True)
+    assert app.store.messages()[0].id == mid
+    app.delete_logs()
+    assert [d[2] for d in dialogs if d[0] == "askyesno"] == [
+        "Are you sure you want to delete all logs for Fay (10.0.6.3), including 1 kept message?"]
+
+
+def test_kept_message_found_by_log_search_still_shows_star(app):
+    seed_search(app)
+    app.set_keep(app.store.messages(peer="10.0.5.2")[1], True)  # "POTATO salad"
+    search_log(app, "potato")
+    assert log_lines(app) == ["Ann: I like potato soup", "★ Bo: POTATO salad"]
+    app.set_keep(app.store.messages(peer="10.0.5.2")[1], False)  # the cached search must refresh
+    assert log_lines(app) == ["Ann: I like potato soup", "Bo: POTATO salad"]
+
+
 def test_log_search_does_not_redecrypt_every_poll(app, monkeypatch):
     seed_search(app)
     calls = []

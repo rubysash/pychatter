@@ -399,6 +399,49 @@ def test_resolve_message_only_updates_undecrypted_rows(store):
     assert (m.id, m.text, m.port, m.status) == (good, "keep", 5555, "success")
 
 
+def test_keep_roundtrip_and_generation(store):
+    mid = store.save_message(msg("10.0.0.1", 5555, "hello", "2026-12-08 10:00:00"))
+    assert store.messages()[0].keep is False
+    before = store.view_version(None)
+    store.set_keep(mid, True)
+    assert store.messages()[0].keep is True
+    assert message_blob(store, mid)["keep"] is True
+    assert store.view_version(None) != before  # the log search cache must see it
+    assert store.search_messages("hello")[0][0].keep is True
+    store.set_keep(mid, False)
+    assert store.messages()[0].keep is False
+
+
+def test_set_keep_ignores_missing_rows_and_keeps_unreadable_text_null(store):
+    store.set_keep(999, True)  # no such row: nothing happens
+    mid = store.save_message(msg("10.0.0.1", 5555, "hello", "2026-12-08 10:00:00"))
+    reseal_message(store, mid, text=None)
+    store.set_keep(mid, True)
+    blob = message_blob(store, mid)
+    assert blob["text"] is None and blob["keep"] is True
+    assert store.messages()[0].text == storage.UNREADABLE_TEXT
+
+
+def test_set_keep_survives_resolve(store):
+    mid = store.save_message(Message("2026-12-08 10:00:00", "9.9.9.9", 5555, "", "in", "undecrypted",
+                                     payload=b"PCE2x"))
+    store.set_keep(mid, True)
+    store.resolve_message(mid, "now", 6000, "9.9.9.9")
+    assert store.messages(peer="9.9.9.9")[0].keep is True
+
+
+def test_count_kept_per_peer(store):
+    a = store.save_message(msg("10.0.0.1", 5555, "a", "2026-12-08 10:00:00"))
+    store.save_message(msg("10.0.0.1", 5555, "b", "2026-12-08 10:00:01"))
+    c = store.save_message(msg("10.0.0.2", 5555, "c", "2026-12-08 10:00:02"))
+    store.set_keep(a, True)
+    store.set_keep(c, True)
+    counts = [store.count_kept(ip) for ip in ("10.0.0.1", "10.0.0.2", "10.0.0.3")]
+    assert counts == [1, 1, 0]
+    store.delete_messages_for_peer("10.0.0.1")  # Delete Logs removes kept messages too
+    assert store.count_kept("10.0.0.1") == 0
+
+
 def test_seen_ids_and_prune(store):
     assert not store.is_seen("a")
     store.add_seen("a", "2026-01-01 00:00:00")
