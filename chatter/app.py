@@ -175,8 +175,10 @@ class ChatApp:
         self.log_search_tip = self._add_tooltip(
             "Search the log", self.log_search_icon, self.log_search_entry)
         # Unlocked until main() calls lock.start(); locking closes any open dialog.
+        # A reset stops transfers before the data (and files/) goes: nothing more is written or posted.
         self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all,
-                               on_unlock=self._on_unlock, on_reset=self._on_reset)
+                               on_unlock=self._on_unlock, on_reset=self._on_reset,
+                               before_reset=self.files.forget)
         self.menubar = install_menubar(root, [
             ("Settings", self._make_settings_menu),
             ("Help", lambda bar: command_menu(bar, [("How to Connect…", self.open_connect_help),
@@ -504,11 +506,11 @@ class ChatApp:
         vault, wrapped = Vault.create(new_password or password)
         was_running = self.server_control.is_running
         self.auto_delete.stop()
+        # Transfers and saves stop before files/ goes, and before the server, which waits for its
+        # handler threads (a running download is one); nothing is sent to anyone.
+        self.files.forget()
         self.server_control.stop()
         problems = []
-        # Transfers and saves stop before files/ goes (stopping the server leaves running file
-        # connections alone); nothing is sent to anyone.
-        self.files.forget()
         try:
             self.store.erase_everything(vault, wrapped)
         except ResetScrubError as e:  # erased; only the file scrub failed
@@ -672,8 +674,10 @@ class ChatApp:
         """Right-click > Delete file: the stored file goes, the line stays (a kept file asks first)."""
         if self.lock.is_locked or message.file is None or message.id is None:
             return
-        current = self.store.message(message.id)
+        current = self._file_call(self.store.message, message.id)
         if current is None or current.file is None:
+            for text in self._take_file_notices():  # a database problem says so in the log
+                self.log_view.append_notice(text)
             return
         question = f"Delete the kept file {current.file.name}? The line stays."
         if current.keep and (not messagebox.askyesno("Delete file", question) or self.lock.is_locked):
@@ -932,9 +936,11 @@ class ChatApp:
         """Forgotten lock password: the data is wiped, so drop everything decrypted
         that is still on screen or in memory; the next unlock loads afresh and
         starts the server and auto-delete again."""
+        # Already done before the wipe (before_reset); again, harmlessly, for any other caller.
+        # Before the server, which waits for its handler threads (a running download is one).
+        self.files.forget()
         self.server_control.stop()
         self.auto_delete.stop()
-        self.files.forget()  # transfers and saves stop (the server leaves file connections running)
         # Queued events have no vault to be saved in; sends from before the reset are
         # dropped, and the outcome of one still in flight is discarded when it arrives.
         self.events.forget_sends()
@@ -1116,17 +1122,22 @@ class ChatApp:
         still queued (sends that missed the deadline as failures), then stop the lock screen,
         cancel the timers and remove the root bindings and the Freeze trace.
         Safe to call twice and after the window has been destroyed."""
+        # Transfers first: stopping the server waits for its handler threads, a download among them.
+        self.files.stop_all()
         self.server.stop()
         self.events.join_senders(SEND_JOIN_SECONDS)
-        self.files.close(SEND_JOIN_SECONDS)  # the server leaves running file connections to it
+        self.files.close(SEND_JOIN_SECONDS)  # waits for the upload, prepare and save threads
         for kind, payload, *rest in self.events.take():  # saves only: the window may be gone
             if kind == "control_sent":
                 self._remember_id(rest[0], datetime.datetime.now().strftime(TIME_FORMAT))
                 continue
-            if kind in ("server_error", "resolved", *FILE_EVENT_KINDS) or (
-                    kind == "received" and (rest[0].control is not None  # file controls aren't saved
-                                            or self._check_received(payload, rest[0])[0])):
-                continue  # repeats and old messages are dropped here too
+            if kind in ("server_error", "resolved", *FILE_EVENT_KINDS):
+                continue
+            # Repeats and old messages are dropped here too; a file control isn't saved, but its id
+            # is remembered (by _check_received) so a replay after a restart is still caught.
+            if kind == "received" and (self._check_received(payload, rest[0])[0]
+                                       or rest[0].control is not None):
+                continue
             if kind == "sent" and rest[0]:
                 self._remember_id(rest[0], payload.timestamp)
             if problem := self._save(payload):

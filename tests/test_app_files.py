@@ -2,6 +2,7 @@
 what Delete Logs, Erase, a lock reset, auto-delete and quitting do to files."""
 import os
 import secrets
+import sqlite3
 import time
 
 import pytest
@@ -376,6 +377,82 @@ def test_close_skips_controls_and_file_events(app):
     app.close()
     assert app.store.messages() == []
     assert app.store.is_seen(msg_id)
+    assert app.store.is_seen(decoded.msg_id)  # a replay of the control after a restart is caught
+
+
+# --- final review fixes ---
+
+def test_reset_stops_a_transfer_before_wiping(app, peer, tmp_path, monkeypatch):
+    """Forgot password? stops the transfer before the data goes: nothing is sent to the peer and
+    the receiving handler posts nothing more."""
+    gate = Gate(monkeypatch, at=3)
+    seen = []
+    try:
+        file_id = send_from_peer(app, peer, tmp_path, os.urandom(10 * 1024))
+        assert pump_all(app, peer, lambda: gate.reached.is_set() and app_state(app, file_id) == "receiving")
+        controls = []
+        monkeypatch.setattr(app.events, "send_control", lambda *a: controls.append(a))
+        real = app.store.reset_encrypted_data
+
+        def wipe():
+            seen.append((dict(app.files.registry._expected), app.files.live()))
+            while not app.events.queue.empty():  # what the transfer posted before it was stopped
+                app.events.queue.get_nowait()
+            real()
+
+        monkeypatch.setattr(app.store, "reset_encrypted_data", wipe)
+        app.lock.lock()
+        app.lock._ask_reset = lambda: True
+        assert app.lock.reset()
+    finally:
+        gate.opened.set()
+    assert seen == [({}, {})]
+    time.sleep(0.5)  # the peer's upload carries on into a closed connection
+    later = []
+    while not app.events.queue.empty():
+        later.append(app.events.queue.get_nowait())
+    assert [e for e in later if e[0].startswith("file_")] == [] and controls == []
+
+
+@pytest.mark.parametrize("action", ["close", "erase", "reset"])
+def test_incoming_transfers_stop_before_the_server(app, monkeypatch, action):
+    """Stopping the server waits for its handler threads: file connections are shut first, so
+    a running download can't hold the Tk thread."""
+    add_ann(app, PW)
+    _, info = stored_row(app, "interrupted")  # waits for the sender's retry
+    app.files.load()
+    assert info.id in app.files.registry._expected
+    expected_at_stop = []
+    real_stop = app.server.stop
+
+    def stop():
+        expected_at_stop.append(set(app.files.registry._expected))
+        real_stop()
+
+    monkeypatch.setattr(app.server, "stop", stop)
+    if action == "close":
+        app.close()
+    elif action == "erase":
+        assert app.erase_everything(TEST_PW) is None
+    else:
+        app.lock.lock()
+        app.lock._ask_reset = lambda: True
+        assert app.lock.reset()
+    assert expected_at_stop and expected_at_stop[0] == set()
+
+
+def test_delete_file_survives_a_database_error(app, monkeypatch):
+    add_ann(app, PW)
+    row_id, _ = stored_row(app, "done")
+    app.files.load()
+    m = app.store.message(row_id)
+
+    def broken(row_id):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(app.store, "message", broken)
+    app.on_delete_file(m)  # no exception escapes the Tk callback
+    assert "File action failed: disk I/O error" in log_text(app)
 
 
 def test_title_shows_version():

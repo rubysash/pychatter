@@ -1121,3 +1121,17 @@ def test_sweep_removes_orphans_only(store):
     store.vault = None
     store.stored_path("orphan2").write_bytes(b"x")
     assert store.sweep_files() == 0 and store.stored_path("orphan2").exists()
+
+
+def test_sweep_reads_no_rows_without_stored_files(store, monkeypatch):
+    """The hourly sweep runs on the Tk thread: with nothing in files/ it doesn't decrypt every row."""
+    _file_msg(store, disk="d1")
+    store.stored_path("d1").unlink()
+
+    def no_rows():
+        raise AssertionError("read the rows")
+
+    monkeypatch.setattr(store, "file_messages", no_rows)
+    assert store.sweep_files() == 0  # files/ is empty
+    store.files_dir.rmdir()
+    assert store.sweep_files() == 0  # files/ is missing

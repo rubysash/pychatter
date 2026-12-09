@@ -170,6 +170,9 @@ def test_auto_accept_rules():
     assert auto_accept(contact, mb, TODAY, 200, 10, mb + DISK_MARGIN)
     assert not auto_accept(replace(contact, password=""), mb, TODAY, 200, 10, 10 << 40)
     assert not auto_accept(replace(contact, password_unreadable=True), mb, TODAY, 200, 10, 10 << 40)
+    # 0 MB: every file waits, an empty one too.
+    assert not auto_accept(contact, 0, TODAY, 0, 10, 10 << 40)
+    assert auto_accept(contact, 0, TODAY, 1, 10, 10 << 40)
 
 
 def test_small_offer_auto_accepts_and_counts(env):
@@ -628,3 +631,90 @@ def test_zero_byte_save_writes_empty_file(env, tmp_path):
     pump_until_saved(env)
     assert dest.exists() and dest.read_bytes() == b""
     assert env.fm.open_bytes(file_id) == b""
+
+
+# --- final review fixes ---
+
+def sent_original(env, path, state: str = "done") -> str:
+    """One of this side's own Attach… rows for the file at `path` (no stored copy)."""
+    st = path.stat()
+    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    info = FileInfo(secrets.token_hex(16), path.name, st.st_size, sha256, mime="image/png", state=state,
+                    path=str(path), mtime_ns=st.st_mtime_ns)
+    env.store.save_message(Message("2026-12-09 10:00:00", ADDR, PORT, path.name, "out", peer=ADDR, file=info))
+    env.fm.load()
+    return info.id
+
+
+def test_save_as_of_a_sent_file_copies_the_original(env, small_pieces, tmp_path):
+    path = tmp_path / "photo.png"
+    data = os.urandom(2500)
+    path.write_bytes(data)
+    file_id = sent_original(env, path)
+    dest = tmp_path / "copy.png"
+    env.fm.save_as(file_id, dest)
+    assert env.fm.live()[file_id][0] == "saving"
+    pump_until_saved(env)
+    assert dest.read_bytes() == data
+    assert env.fm.take_notices() == ["Saved photo.png"] and env.fm.live() == {}
+
+
+def test_save_as_of_a_changed_sent_file_says_why(env, tmp_path):
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"original")
+    file_id = sent_original(env, path)
+    path.write_bytes(b"something else")
+    dest = tmp_path / "copy.png"
+    env.fm.save_as(file_id, dest)
+    assert env.fm.take_notices() == ["Couldn't save photo.png: the file changed"]
+    assert not dest.exists() and env.fm.live() == {}
+    path.unlink()
+    env.fm.save_as(file_id, dest)
+    assert env.fm.take_notices() == ["Couldn't save photo.png: the file is gone"]
+
+
+def test_peer_reasons_lose_control_and_format_characters(env):
+    evil = "couldn't\x1b[2J save‮ it\n" + "x" * 300
+    out = out_row(env)
+    env.fm.load()
+    env.control({"kind": "file_cancel", "file_id": out, "reason": evil})
+    reason = env.row(out).file.reason
+    assert reason == ("couldn't[2J save it" + "x" * 300)[:200]
+    incoming, _ = env.offer(size=300 * 1024 * 1024)
+    env.control({"kind": "file_cancel", "file_id": incoming, "reason": evil})
+    assert env.row(incoming).file.reason == reason
+    blank, _ = env.offer(size=300 * 1024 * 1024)
+    env.control({"kind": "file_cancel", "file_id": blank, "reason": "\x00​"})
+    assert env.state(blank) == "cancelled"  # nothing left of the reason
+
+
+def test_unexpected_error_while_preparing_fails_the_line(env, tmp_path, monkeypatch):
+    def broken_hash(path, cancel):
+        raise ValueError("bad data")
+
+    monkeypatch.setattr(files, "hash_file", broken_hash)
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"some notes")
+    assert env.fm.send_file(KEY, path) is None
+    file_id = env.store.file_messages()[-1].file.id
+    deadline = time.monotonic() + 5
+    while not env.events.posted:
+        assert time.monotonic() < deadline, "no file_prepared"
+        time.sleep(0.01)
+    env.fm.close(5)
+    (event,) = env.events.posted
+    assert event[:2] == ("file_prepared", file_id) and "bad data" in event[4]
+    env.fm.on_event(*event)
+    row = env.row(file_id)
+    assert row.file.state == "failed" and "bad data" in row.file.reason and env.events.sent == []
+
+
+def test_file_gone_while_preparing_says_so(env, tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"some notes")
+    env.fm.send_file(KEY, path)
+    file_id = env.store.file_messages()[-1].file.id
+    env.fm.close(5)
+    path.unlink()
+    env.fm.on_event("file_prepared", file_id, "", None, "can't read the file ([Errno 2] No such file)")
+    assert env.row(file_id).file.reason == "the file is gone"

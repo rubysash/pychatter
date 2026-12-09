@@ -49,13 +49,15 @@ class LockScreen:
                  on_lock: Callable[[], None] | None = None,
                  on_unlock: Callable[[], None] | None = None,
                  on_reset: Callable[[], None] | None = None,
-                 ask_reset: Callable[[], bool] | None = None) -> None:
+                 ask_reset: Callable[[], bool] | None = None,
+                 before_reset: Callable[[], None] | None = None) -> None:
         self._root = root
         self._content = content
         self._store = store
         self._on_lock = on_lock
         self._on_unlock = on_unlock
         self._on_reset = on_reset
+        self._before_reset = before_reset
         self._ask_reset = ask_reset or self._ask_reset_dialog
         self._locked, self._failures, self._prior_focus = False, 0, ""
         self._notice: str | None = None  # from opening the store, for the log (take_notice)
@@ -148,9 +150,13 @@ class LockScreen:
 
     def reset(self) -> bool:
         """Forgotten password: after confirmation, wipe the encrypted data and
-        show the create view. The screen stays locked."""
+        show the create view. The screen stays locked. before_reset runs after the
+        confirmation and before the wipe (e.g. to stop work that writes the data);
+        on_reset after it."""
         if not self._ask_reset():
             return False
+        if self._before_reset:
+            self._before_reset()
         scrub_error = ""
         try:
             self._store.reset_encrypted_data()

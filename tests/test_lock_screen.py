@@ -578,6 +578,23 @@ def test_on_reset_called_once_on_confirmed_reset_only(tk_root, store):
         lock.stop()
 
 
+def test_before_reset_runs_after_confirming_and_before_the_wipe(tk_root, store, monkeypatch):
+    calls = []
+    real = store.reset_encrypted_data
+    monkeypatch.setattr(store, "reset_encrypted_data", lambda: calls.append("wipe") or real())
+    answers = iter([False, True])
+    lock, _, _ = _lock_with(tk_root, store, before_reset=lambda: calls.append("before"),
+                            on_reset=lambda: calls.append("after"), ask_reset=lambda: next(answers))
+    try:
+        lock.start()
+        assert lock.reset() is False
+        assert calls == []  # not confirmed: nothing stops
+        assert lock.reset() is True
+        assert calls == ["before", "wipe", "after"]
+    finally:
+        lock.stop()
+
+
 def test_reset_clears_content_before_it_can_be_unlocked(tk_root, store):
     def clear():
         text.delete("1.0", "end")

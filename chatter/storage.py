@@ -620,13 +620,15 @@ class ChatStore:
         at the next sweep); returns how many went. Does nothing while locked."""
         if self._rows is None:
             return 0
-        keep = {m.file.disk for m in self.file_messages() if m.file is not None}
-        deleted = 0
         try:
-            names = [p for p in self.files_dir.iterdir() if p.name not in keep and p.is_file()]
+            stored = [p for p in self.files_dir.iterdir() if p.is_file()]
         except OSError:  # no files/ yet
             return 0
-        for path in names:
+        if not stored:  # the usual case: don't decrypt every file row on the Tk thread for nothing
+            return 0
+        keep = {m.file.disk for m in self.file_messages() if m.file is not None}
+        deleted = 0
+        for path in (p for p in stored if p.name not in keep):
             try:
                 path.unlink()
                 deleted += 1

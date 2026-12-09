@@ -12,6 +12,7 @@ import base64
 import datetime
 import hashlib
 import mimetypes
+import os
 import re
 import secrets
 import shutil
@@ -24,7 +25,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from chatter import crypto
+from chatter import crypto, file_store
 from chatter.address import format_key
 from chatter.config import TIME_FORMAT
 from chatter.file_store import EncryptedFile, hash_file, piece_count
@@ -86,6 +87,15 @@ def safe_name(name: str) -> str:
     return name or "file"
 
 
+def _clean_reason(reason: object) -> str:
+    """A failure reason from the other side, made safe to show: no control or format characters
+    (as in safe_name), at most MAX_REASON characters; "" when it isn't text or nothing is left."""
+    if not isinstance(reason, str):
+        return ""
+    shown = "".join(ch for ch in reason if unicodedata.category(ch) not in ("Cc", "Cf"))
+    return shown.strip()[:MAX_REASON]
+
+
 @dataclass(frozen=True)
 class Offer:
     file_id: str
@@ -125,9 +135,10 @@ def parse_offer(ctl: dict) -> Offer | None:
 
 def auto_accept(contact: Connection, size: int, day: str, auto_mb: int, daily: int, free: int) -> bool:
     """Whether an offer downloads by itself: a password contact, a small enough file, fewer
-    than `daily` automatic downloads from this contact on `day`, and room left on the disk."""
+    than `daily` automatic downloads from this contact on `day`, and room left on the disk.
+    `auto_mb` 0 means every file waits, an empty one too."""
     today = contact.auto_files_count if contact.auto_files_day == day else 0
-    return (contact.encrypted and size <= auto_mb * 1024 * 1024 and today < daily
+    return (contact.encrypted and auto_mb > 0 and size <= auto_mb * 1024 * 1024 and today < daily
             and free >= size + DISK_MARGIN)
 
 
@@ -141,6 +152,35 @@ def _disk_free(path: Path) -> int:
     while not path.exists() and path.parent != path:
         path = path.parent
     return shutil.disk_usage(path).free
+
+
+def _copy_original(source: PlainSource, dest: Path, progress: Callable[[int], None],
+                   cancel: threading.Event) -> None:
+    """Save as… for a sent file without a stored copy: copy its original to `dest` piece by
+    piece, like EncryptedFile.export. A partial `dest` is deleted when cancelled or on an error;
+    an original that changed meanwhile raises OSError("the file changed")."""
+    dest = Path(dest)
+    if dest.exists() and os.path.samefile(dest, source.path):
+        return  # already there (writing it would empty the original)
+    try:
+        with open(source.path, "rb") as src, open(dest, "wb") as out:
+            done = 0
+            while not cancel.is_set():
+                chunk = src.read(file_store.PIECE_SIZE)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                progress(done)
+        if not cancel.is_set():
+            problem = source.problem() or ("" if done == source.size else "the file changed")
+            if problem:
+                raise OSError(problem)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    if cancel.is_set():
+        dest.unlink(missing_ok=True)
 
 
 class FileManager:
@@ -307,7 +347,7 @@ class FileManager:
     def forget(self) -> None:
         """Erase or lock reset: stop every transfer and save and forget every file and notice.
         Sends nothing."""
-        self._stop_all()
+        self.stop_all()
         self._rows.clear()
         self._live.clear()
         self._notices.clear()
@@ -315,14 +355,16 @@ class FileManager:
     def close(self, timeout: float) -> None:
         """Quitting: stop every transfer, preparation and save, and wait up to `timeout` seconds
         in all for their threads. Rows keep their states (load() marks a sending one interrupted)."""
-        self._stop_all()
+        self.stop_all()
         self._live.clear()
         deadline = time.monotonic() + timeout
         for thread in self._threads:
             thread.join(max(0.0, deadline - time.monotonic()))
         self._threads = [t for t in self._threads if t.is_alive()]
 
-    def _stop_all(self) -> None:
+    def stop_all(self) -> None:
+        """Stop every transfer, preparation and save, quietly. Call it before stopping the
+        server: that waits for its handler threads, and a running download is one of them."""
         self.registry.cancel_all()
         for cancel in (*self._out.values(), *self._saves.values()):
             cancel.set()
@@ -370,10 +412,11 @@ class FileManager:
                 self._send(m, CANCEL, reason=NO_LONGER)
         elif kind in (DECLINE, CANCEL) and state in _OUT_OPEN:
             self._stop_out(m.file.id)
+            reason = _clean_reason(reason)
             if kind == DECLINE:
                 changes = {"state": "declined"}
-            elif isinstance(reason, str) and reason:
-                changes = {"state": "failed", "reason": reason[:MAX_REASON]}
+            elif reason:
+                changes = {"state": "failed", "reason": reason}
             else:
                 changes = {"state": "cancelled"}
             self._update(m, **self._drop_stored(m), **changes)
@@ -399,8 +442,9 @@ class FileManager:
     def _cancelled_by_sender(self, m: Message, reason: object) -> None:
         if m.file.state not in ("offered", *_IN_ACTIVE):
             return
-        if isinstance(reason, str) and reason:
-            self._stop_in(m, state="failed", reason=reason[:MAX_REASON])
+        reason = _clean_reason(reason)
+        if reason:
+            self._stop_in(m, state="failed", reason=reason)
         else:
             self._stop_in(m, state="cancelled")
 
@@ -514,6 +558,8 @@ class FileManager:
                     thumb = make_thumbnail(path)
             except OSError as e:
                 error = f"can't read the file ({e})"
+            except Exception as e:  # a bug or an odd file: the line must never stay "preparing"
+                error = f"couldn't prepare the file ({e or type(e).__name__})"
             if not cancel.is_set():
                 post("file_prepared", info.id, sha256, thumb, error)
 
@@ -553,7 +599,8 @@ class FileManager:
             return
         self._out.pop(m.file.id, None)  # its thread has ended
         f = m.file
-        problem = error or PlainSource(Path(f.path), f.size, f.mtime_ns).problem()  # changed while hashing?
+        # Changed or gone while hashing? That says more than the read error it caused.
+        problem = PlainSource(Path(f.path), f.size, f.mtime_ns).problem() or error
         if problem:
             self._update(m, state="failed", reason=problem)
             return
@@ -670,13 +717,24 @@ class FileManager:
         return EncryptedFile(self.store.stored_path(f.disk), f.key, f.id)
 
     def save_as(self, file_id: str, dest: Path) -> None:
-        """Decrypt the stored copy to `dest` on a thread; progress and the outcome come back
-        as file_save_progress / file_saved events."""
+        """Decrypt the stored copy to `dest` on a thread, or copy a sent file's original while it
+        is unchanged; progress and the outcome come back as file_save_progress / file_saved events.
+        A sent file whose original changed or went says so in a notice."""
         m = self._message(file_id)
-        ef = self._stored_copy(m) if m is not None and file_id not in self._saves else None
-        if ef is None:
+        if m is None or file_id in self._saves:
             return
-        size, cancel, post = m.file.size, threading.Event(), self.events.poster()
+        f = m.file
+        ef = self._stored_copy(m)
+        original = None
+        if ef is None:
+            if m.direction != "out":
+                return  # nothing to save yet (the line offers no Save as…)
+            original = PlainSource(Path(f.path), f.size, f.mtime_ns)
+            problem = original.problem() if f.path else "the file is gone"
+            if problem:
+                self._notice(f"Couldn't save {f.name}: {problem}")
+                return
+        size, cancel, post = f.size, threading.Event(), self.events.poster()
         self._saves[file_id] = cancel
         self._live[file_id] = ("saving", 0)
 
@@ -686,8 +744,15 @@ class FileManager:
 
         def run() -> None:
             error = ""
+
+            def progress(done: int) -> None:
+                report("file_save_progress", file_id, done)
+
             try:
-                ef.export(dest, size, lambda done: report("file_save_progress", file_id, done), cancel)
+                if ef is not None:
+                    ef.export(dest, size, progress, cancel)
+                else:
+                    _copy_original(original, dest, progress, cancel)
             except crypto.DecryptionError:
                 error = "the stored copy is damaged"
             except Exception as e:  # the line must never stay "saving"
