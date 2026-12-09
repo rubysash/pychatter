@@ -106,3 +106,46 @@ def test_recipient_label(tk_root):
     assert str(mi.recipient_label.cget("foreground")) == "#79C0FF"
     mi.set_recipient(None)
     assert mi.recipient_label.cget("text") == NO_RECIPIENT
+
+
+def test_attach_button_calls_back(tk_root):
+    called = []
+    mi = MessageInput(tk_root, lambda text: True, on_attach=lambda: called.append(1))
+    mi.attach_button.invoke()
+    assert called == [1]
+
+
+def test_attach_disabled_with_tip(tk_root):
+    mi = MessageInput(tk_root, lambda text: True, on_attach=lambda: None)
+    mi.set_attach_state(False, "Set a password for this connection to send files.")
+    assert str(mi.attach_button.cget("state")) == "disabled"
+    assert mi._attach_tip_text == "Set a password for this connection to send files."
+    mi.set_attach_state(True)
+    assert str(mi.attach_button.cget("state")) == "normal"
+
+
+def _paste(mi):
+    """What Tk does for <<Paste>> on the box: our binding first, then (unless it said "break")
+    the Text class binding. Run by hand because the off-screen test window gets no generated
+    events."""
+    assert mi._text.bind("<<Paste>>")  # the hook is installed on the box
+    if mi._on_paste_event(None) != "break":
+        mi._text.tk.call("tk_textPaste", mi._text)  # the class binding's command
+
+
+def test_paste_hook_breaks_when_handled(tk_root):
+    mi = MessageInput(tk_root, lambda text: True, on_paste=lambda: True)
+    tk_root.clipboard_clear()
+    tk_root.clipboard_append("hi")
+    assert mi._on_paste_event(None) == "break"
+    _paste(mi)
+    assert mi.text == ""
+
+
+def test_paste_falls_through(tk_root):
+    mi = MessageInput(tk_root, lambda text: True, on_paste=lambda: False)
+    tk_root.clipboard_clear()
+    tk_root.clipboard_append("hi")
+    assert mi._on_paste_event(None) is None
+    _paste(mi)
+    assert mi.text == "hi"

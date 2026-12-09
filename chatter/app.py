@@ -312,7 +312,8 @@ class ChatApp:
             menubar, theme=self.prefs.theme, log_font_size=self.prefs.log_font_size,
             list_font_size=self.prefs.list_font_size, on_add_connection=self.open_add_connection,
             on_server=self.open_server_dialog, on_lock_settings=self.open_lock_settings,
-            on_auto_delete=self.open_auto_delete, on_erase=self.open_erase, on_theme=self.set_theme,
+            on_auto_delete=self.open_auto_delete, on_files=lambda: None,
+            on_erase=self.open_erase, on_theme=self.set_theme,
             on_log_font_size=self.set_log_font_size, on_list_font_size=self.set_list_font_size)
         return self.settings_menu
 

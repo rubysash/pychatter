@@ -7,6 +7,7 @@ from chatter.colors import color_name_for, color_option_label
 from chatter.config import CONNECTION_COLORS, HINT_FONT
 from chatter.history import MessageHistory
 from chatter.theme import Palette, current_palette
+from chatter.tooltip import Tooltip
 
 NO_RECIPIENT = "To: (select a connection)"
 
@@ -54,9 +55,15 @@ class MessageInput(ttk.Frame):
     Enter submits, Shift+Enter inserts a newline, Up on the first line and
     Down on the last line walk through previously sent messages."""
 
-    def __init__(self, parent, on_send: Callable[[str], bool | None]):
+    def __init__(self, parent, on_send: Callable[[str], bool | None],
+                 on_attach: Callable[[], None] | None = None,
+                 on_paste: Callable[[], bool] | None = None):
         super().__init__(parent)
         self._on_send = on_send
+        self._on_attach = on_attach
+        self._on_paste = on_paste
+        self._attach_tip = Tooltip(self)
+        self._attach_tip_text = ""
         self._history = MessageHistory()
         self.grid_columnconfigure(0, weight=1)
 
@@ -67,12 +74,17 @@ class MessageInput(ttk.Frame):
         scroll.grid(row=0, column=1, sticky="ns")
         self._text = text
 
+        self.attach_button = ttk.Button(self, text="📎 Attach…", command=self._attach)
+        self.attach_button.grid(row=0, column=2, padx=(8, 0), sticky="ns")
+        self.attach_button.bind("<Enter>", self._show_attach_tip, add="+")
+        self.attach_button.bind("<Leave>", lambda _e: self._attach_tip.hide(), add="+")
+        self.attach_button.bind("<ButtonPress>", lambda _e: self._attach_tip.hide(), add="+")
         ttk.Button(self, text="Send", command=self.submit).grid(
-            row=0, column=2, padx=(8, 0), sticky="ns")
+            row=0, column=3, padx=(8, 0), sticky="ns")
         ttk.Label(self, text="Enter to send  ·  Shift+Enter for a new line",
                   font=HINT_FONT).grid(row=1, column=0, pady=(2, 0), sticky="w")
         self.recipient_label = ttk.Label(self, text=NO_RECIPIENT)
-        self.recipient_label.grid(row=1, column=0, columnspan=3, pady=(2, 0), sticky="e")
+        self.recipient_label.grid(row=1, column=0, columnspan=4, pady=(2, 0), sticky="e")
         self.palette = current_palette()
         self.set_palette(self.palette)
 
@@ -81,6 +93,28 @@ class MessageInput(ttk.Frame):
         text.bind("<Shift-Return>", self._on_shift_enter)
         text.bind("<Up>", self._navigate)
         text.bind("<Down>", self._navigate)
+        text.bind("<<Paste>>", self._on_paste_event)  # Ctrl+V and the Paste menu: images first
+
+    def _attach(self) -> None:
+        if self._on_attach is not None:
+            self._on_attach()
+
+    def set_attach_state(self, enabled: bool, tip: str = "") -> None:
+        """Enable or disable Attach…; a disabled button explains why (`tip`) while hovered."""
+        self.attach_button.configure(state="normal" if enabled else "disabled")
+        self._attach_tip_text = "" if enabled else tip
+        if enabled:
+            self._attach_tip.hide()
+
+    def _show_attach_tip(self, event: tk.Event) -> None:
+        if self._attach_tip_text:
+            self._attach_tip.show(self._attach_tip_text, event.x_root, event.y_root)
+
+    def _on_paste_event(self, _event: tk.Event) -> str | None:
+        """Let on_paste take a clipboard image; "break" skips the text paste when it did."""
+        if self._on_paste is not None and self._on_paste():
+            return "break"
+        return None
 
     def set_palette(self, palette: Palette) -> None:
         self.palette = palette
