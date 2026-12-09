@@ -847,6 +847,26 @@ def test_delete_expired_scrubs_the_deleted_rows(store):
     assert blob.encode("ascii") not in store.db_path.read_bytes()  # secure_delete zeroed it
 
 
+def test_delete_messages_for_peer_scrubs_the_deleted_rows(store):
+    first = store.save_message(msg("10.9.9.9", 1, "going", ago(0)))
+    second = store.save_message(msg("10.9.9.9", 1, "going too", ago(0)))
+    store.save_message(msg("10.8.8.8", 1, "staying", ago(0)))
+    blobs = [raw(store, "SELECT data FROM messages2 WHERE id = ?", i)[0][0] for i in (first, second)]
+    assert store.delete_messages_for_peer("10.9.9.9") == 2
+    data = store.db_path.read_bytes()
+    assert all(blob.encode("ascii") not in data for blob in blobs)  # secure_delete zeroed them
+
+
+def test_delete_connection_scrubs_the_deleted_row(store):
+    store.save_connection("10.9.9.9", 1, "#FF7B72", "Ann")
+    store.set_password("10.9.9.9", 1, "first-password-1")
+    store.save_connection("10.8.8.8", 1, "#FF7B72", "Bob")
+    [(blob,)] = raw(store, "SELECT data FROM connections2 ORDER BY id LIMIT 1")
+    store.delete_connection("10.9.9.9", 1)
+    assert [c.nickname for c in store.connections()] == ["Bob"]
+    assert blob.encode("ascii") not in store.db_path.read_bytes()
+
+
 def test_delete_expired_refused_while_locked(store):
     store.vault = None
     with pytest.raises(RuntimeError):

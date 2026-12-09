@@ -463,6 +463,7 @@ class ChatStore:
 
     def delete_connection(self, ip: str, port: int) -> None:
         with self._contact_write() as (conn, rows):
+            conn.execute("PRAGMA secure_delete = ON")  # before the DELETE opens the transaction
             conn.execute(f"DELETE FROM {_CONTACTS} WHERE fp = ?", (self._contact_fp(rows, ip, port),))
 
     def endpoint(self, key: str) -> tuple[str, int] | None:
@@ -588,6 +589,7 @@ class ChatStore:
         with self._message_write() as (conn, rows, changed):
             current = self._find_message(conn, rows, msg_id)
             if current is not None and current.message.status == "undecrypted":
+                conn.execute("PRAGMA secure_delete = ON")  # before the DELETE opens the transaction
                 conn.execute(f"DELETE FROM {_MESSAGES} WHERE id = ?", (msg_id,))
                 changed.append(msg_id)
 
@@ -596,6 +598,7 @@ class ChatStore:
             fp = self._peer_fp(rows, peer)
             found = conn.execute(f"SELECT id FROM {_MESSAGES} WHERE peer_fp = ?", (fp,)).fetchall()
             changed.extend(row_id for (row_id,) in found)
+            conn.execute("PRAGMA secure_delete = ON")  # before the DELETE opens the transaction
             conn.execute(f"DELETE FROM {_MESSAGES} WHERE peer_fp = ?", (fp,))
         return len(changed)
 

@@ -8,6 +8,7 @@ secure_delete on. If anything fails, nothing has changed and UpgradeError is rai
 success the caller scrubs the file (VACUUM)."""
 import contextlib
 import sqlite3
+import traceback
 from pathlib import Path
 
 from chatter.crypto import DecryptionError
@@ -57,6 +58,7 @@ def convert(db_path: Path, vault: Vault) -> bool:
             return False
         _convert(Path(db_path), vault)
     except Exception as e:
+        traceback.print_exc()  # to stderr; a bug in the conversion shouldn't pass for a full disk
         raise UpgradeError(str(e) or type(e).__name__) from e
     return True
 

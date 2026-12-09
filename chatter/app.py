@@ -475,19 +475,21 @@ class ChatApp:
             if error:
                 return error
         vault, wrapped = Vault.create(new_password or password)
+        was_running = self.server_control.is_running
         self.auto_delete.stop()
         self.server_control.stop()
-        # As at a reset: queued events are never saved, queued sends never sent, and the
-        # outcome of a send or lookup still in flight is discarded when it arrives.
-        self.events.forget_sends()
         problems = []
         try:
             self.store.erase_everything(vault, wrapped)
         except ResetScrubError as e:  # erased; only the file scrub failed
             problems.append(f"{SCRUB_FAILED} ({e})")
         except Exception as e:  # nothing was erased: carry on as before
-            self._restart_after_erase()
+            self._restart_after_erase(was_running)
             return f"Erase failed: {e}"
+        # As at a reset: queued events are never saved, queued sends never sent, and the
+        # outcome of a send or lookup still in flight is discarded when it arrives. Only
+        # now that the data is gone (the Tk thread drains nothing in between).
+        self.events.forget_sends()
         problems += delete_v1_backups(self.store.db_path)
         self.dialogs.close_all()  # they may show contacts that are gone
         self._search_cache = None
@@ -505,10 +507,11 @@ class ChatApp:
             self.log_view.append_notice(text)
         return None
 
-    def _restart_after_erase(self) -> None:
-        error = self.server_control.start()
-        if error:
-            self.log_view.append_notice(error)
+    def _restart_after_erase(self, start_server: bool = True) -> None:
+        if start_server:
+            error = self.server_control.start()
+            if error:
+                self.log_view.append_notice(error)
         self.auto_delete.start()
 
     def _listen_port(self) -> int:
@@ -750,6 +753,7 @@ class ChatApp:
         self._loaded = False
         self._search_cache = None
         self.keyring.forget()  # the old passwords and the keys derived from them
+        self.resolver.forget()  # and the addresses looked up for them
         self.log_view.clear()
         self.connection_list.set_connections([])
         self._on_connections_reloaded([])

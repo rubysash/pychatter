@@ -1827,6 +1827,28 @@ def test_erase_logs_what_it_could_not_delete(app, default_port, monkeypatch):
     assert text.index("Everything was erased.") < text.index("Couldn't delete x.db: in use")
 
 
+@pytest.mark.parametrize("was_running", [True, False])
+def test_failed_erase_is_a_no_op(app, tk_root, monkeypatch, was_running):
+    app.add_connection("10.0.7.1", "7000", "Ann", CORAL)
+    app.store.save_message(Message("2026-01-01 00:00:00", "10.0.7.1", 7000, "still here", "in"))
+    app.refresh()
+    if not was_running:
+        app.server_control.stop()
+
+    def disk_error(vault, wrapped):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(app.store, "erase_everything", disk_error)
+    app.events.received("10.0.7.2", 5555, b"arrived just now")  # queued, not drained yet
+    assert app.erase_everything(TEST_PW) == "Erase failed: disk I/O error"
+    assert app.server_control.is_running is was_running
+    settle(tk_root, 0.3)  # the drain loop runs: the queued message is still saved
+    assert [c.nickname for c in app.store.connections()] == ["Ann"]
+    assert [m.ip for m in app.store.messages()] == ["10.0.7.1", "10.0.7.2"]
+    assert "Everything was erased." not in log_text(app)
+    assert hourly_jobs(tk_root) == 1  # auto-delete runs again
+
+
 def test_erase_does_nothing_while_locked(app):
     app.add_connection("10.0.7.1", "7000", "Ann", CORAL)
     assert "Erase everything…" in menu_labels(app.settings_menu)

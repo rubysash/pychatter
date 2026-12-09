@@ -192,8 +192,8 @@ and the IP and port it came from; and the recent message ids PyChatter keeps to 
 with the times they were seen. All of it is encrypted with the key your lock password protects. **What
 still shows** to someone who copies `chat_app.db` without the password: how many contacts and messages
 there are, their rough sizes, and which messages belong to the same (unnamed) contact. Your settings are
-not encrypted: theme, font sizes, server port, divider width, the idle-lock minutes and the Unknown
-senders auto-delete days.
+not encrypted: theme, font sizes, server port, divider width, the idle-lock minutes, the Unknown
+senders auto-delete days and the name of the v1 backup file (if there is one).
 
 **Auto-delete.** Right-click a contact and choose **Auto-delete…** to delete its messages once they are
 older than a number of days (1-3650; 0 means never, the default). **Settings > Auto-delete…** lists every

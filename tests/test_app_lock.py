@@ -345,6 +345,8 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     box._text.insert("1.0", "unsent draft")
     app.connection_list.search.set("Ali")  # the filter job is still pending
     assert len(app.keyring._cache._keys) == 1  # the in-flight send's key
+    app.resolver.remember("carl.test", {"127.0.0.1"})
+    assert app.resolver.cached("carl.test") == frozenset({"127.0.0.1"})
     app.lock.lock()
     app.lock._ask_reset = lambda: True
     assert app.lock.reset()
@@ -368,6 +370,7 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     assert not app.keyring.has_unreadable("10.0.4.1:7000") and app.keyring._snapshot().by_key == {}
     assert app.keyring._snapshot().by_address == {}
     assert len(app.keyring._cache._keys) == 0  # no old password or derived key left in memory
+    assert app.resolver.cached("carl.test") == frozenset()  # no looked-up address either
     new_pw = "Brand-New-Pass-9"
     assert app.lock.create_password(new_pw, new_pw) is None
     tk_root.update()

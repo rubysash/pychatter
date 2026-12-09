@@ -1,6 +1,12 @@
 import base64
+import hashlib
+import hmac
+import json
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from chatter import crypto
 from chatter.rows import INDEX_KEY_INFO, ROW_KEY_INFO, RowCipher
@@ -16,6 +22,26 @@ def cipher():
 def test_sub_key_labels_are_distinct():
     assert ROW_KEY_INFO == b"pychatter:rows:v1"
     assert INDEX_KEY_INFO == b"pychatter:index:v1"
+
+
+def test_known_answer_pins_sub_key_labels_and_layout():
+    """A change to a label, the fingerprint layout or the AAD makes every existing database
+    unreadable, so the values are computed here without RowCipher and pinned."""
+    data_key = bytes(range(32))
+    vault = Vault(data_key)
+
+    def derive(info):
+        return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(data_key)
+
+    index_key, row_key = derive(b"pychatter:index:v1"), derive(b"pychatter:rows:v1")
+    cipher = RowCipher(vault)
+    fp = cipher.fingerprint("peer", "1.2.3.4")
+    assert fp == hmac.new(index_key, b"peer|1.2.3.4", hashlib.sha256).digest()[:16].hex()
+    assert fp == "5b9c0813c8b18d8513450b8cf2f33478"
+    blob = cipher.seal("messages2", 7, fp, {"text": "hi"})
+    raw = base64.b64decode(blob[3:])
+    opened = AESGCM(row_key).decrypt(raw[:12], raw[12:], f"messages2|7|{fp}".encode())
+    assert json.loads(opened) == {"text": "hi"}
 
 
 def test_fingerprint_shape_and_stability(cipher):

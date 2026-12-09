@@ -151,6 +151,20 @@ def test_upgrade_failure_changes_nothing(store, monkeypatch):
     assert not tables(store.db_path) & set(LEGACY_TABLES)
 
 
+def test_upgrade_programming_error_prints_a_traceback(store, monkeypatch, capsys):
+    write_sample(store.db_path, store.vault)
+    vault = closed(store)
+
+    def broken(self, *args):
+        raise KeyError("oops")
+
+    monkeypatch.setattr(RowCipher, "seal", broken)
+    with pytest.raises(UpgradeError):
+        store.open(vault)
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err and "KeyError" in err
+
+
 def test_upgrade_whose_scrub_fails_says_so(store, monkeypatch):
     write_sample(store.db_path, store.vault)
     vault = closed(store)
