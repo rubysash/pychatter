@@ -18,6 +18,10 @@ _MSG_TAG = re.compile(r"msg(\d+)")
 _NEAR_TOP = 0.1
 _EXPANDED_LIMIT = 500
 _SUFFIXES = {"failure": " (FAILED)", "unencrypted": "  (not encrypted)"}
+MATCH_TAG = "match"
+# Search matches: dark text on amber, readable on every theme (contrast about 13:1).
+_MATCH_BG = "#F2CC60"
+_MATCH_FG = "#000000"
 _UNDECRYPTED_KNOWN = "[invalid decryption, right-click the user]"
 # Also shown when the sender is a hostname contact whose lookup failed, or several contacts share the IP.
 _UNDECRYPTED_UNKNOWN = ("[invalid decryption, add this IP as a connection or set the right password for "
@@ -44,6 +48,7 @@ class LogView(ttk.Frame):
         self._bold = tkfont.Font(self, **self.font.actual())
         self._bold.configure(weight="bold")
         self.tooltip = Tooltip(self)
+        self._match_length = tk.IntVar(self)  # Text.search reports each match's length here
 
         self.text = tk.Text(self, wrap="word", state="disabled", font=self.font,
                             highlightthickness=0, cursor="arrow")
@@ -56,6 +61,7 @@ class LogView(ttk.Frame):
 
         self.text.tag_configure("own", font=self._bold)
         self.text.tag_configure("hyperlink", font=self._bold, underline=1)
+        self.text.tag_configure(MATCH_TAG, background=_MATCH_BG, foreground=_MATCH_FG)
         self.set_palette(self.palette)
         self.text.bind("<Button-1>", self._on_click)
         self.text.bind("<Motion>", self._on_motion)
@@ -75,15 +81,17 @@ class LogView(ttk.Frame):
         self._bold.configure(size=size)
 
     def show(self, messages: list[Message], colors: dict[str, str],
-             names: dict[str, str] | None = None, addresses: dict[str, str] | None = None) -> bool:
-        """Redraw if the messages, colors, nicknames or addresses changed. Returns True when
-        it redrew. `colors`, `names` and `addresses` (each connection's saved address, in
-        id order) are keyed by connection key; a message is drawn as the contact whose key
+             names: dict[str, str] | None = None, addresses: dict[str, str] | None = None,
+             highlight: str = "") -> bool:
+        """Redraw if the messages, colors, nicknames, addresses or highlight changed. Returns
+        True when it redrew. `colors`, `names` and `addresses` (each connection's saved address,
+        in id order) are keyed by connection key; a message is drawn as the contact whose key
         is its peer and port, else the first contact with its peer address, else as the
-        bare address. Keys are never parsed: without `addresses` there is no address fallback."""
+        bare address. Keys are never parsed: without `addresses` there is no address fallback.
+        Every occurrence of `highlight` (case ignored) in a message's text gets the match tag."""
         names, addresses = names or {}, addresses or {}
         key = (tuple(m.id for m in messages), tuple(sorted(colors.items())), tuple(sorted(names.items())),
-               tuple(addresses.items()))
+               tuple(addresses.items()), highlight)
         if key == self._last_key:
             return False
         self._last_key = key
@@ -116,8 +124,13 @@ class LogView(ttk.Frame):
                 known = conn in colors or peer in address_colors
                 text = _UNDECRYPTED_KNOWN if known else _UNDECRYPTED_UNKNOWN
             body = "own" if m.direction == "out" else ink
-            self.text.insert("end", f"{text}{suffix}", (body, msg_tag), "\n", ())
+            start = self.text.index("end-1c")
+            self.text.insert("end", text, (body, msg_tag))
+            if highlight and m.status != "undecrypted":  # the message's own text, not a placeholder
+                self._tag_matches(highlight, start, self.text.index("end-1c"))
+            self.text.insert("end", suffix, (body, msg_tag), "\n", ())
         self._tag_links()
+        self.text.tag_raise(MATCH_TAG)  # over the sender colors created above
         self.text["state"] = "disabled"
 
         self.text.update_idletasks()
@@ -139,6 +152,15 @@ class LogView(ttk.Frame):
         self.text["state"] = "normal"
         self.text.delete("1.0", "end")
         self.text["state"] = "disabled"
+
+    def _tag_matches(self, needle: str, start: str, end: str) -> None:
+        """Tag every occurrence of `needle` (case ignored) between the indices `start` and `end`.
+        Tk does the searching, so its index arithmetic matches the text (emoji included)."""
+        index = self.text.search(needle, start, stopindex=end, nocase=True, count=self._match_length)
+        while index:
+            after = f"{index}+{self._match_length.get()}c"
+            self.text.tag_add(MATCH_TAG, index, after)
+            index = self.text.search(needle, after, stopindex=end, nocase=True, count=self._match_length)
 
     def _tag_links(self) -> None:
         content = self.text.get("1.0", "end")

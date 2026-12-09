@@ -15,6 +15,7 @@ from chatter.theme import DEFAULT_FONT_SIZE, Palette, current_palette
 
 ALL_LOGS = "All Logs Combined"
 SEARCH_DELAY_MS = 1000  # typing pauses this long before the list filters
+SEARCH_GAP = 4  # pixels between the search row and the list
 TREE_STYLE = "Connections.Treeview"
 ALL_ITEM = "all"  # item id of the All Logs Combined row; connection rows use their "ip:port"
 ICON_GAP = 4  # transparent pixels between a row's icon and its name
@@ -69,8 +70,8 @@ class ConnectionList(ttk.Frame):
         self.font = tkfont.Font(self, **tkfont.nametofont("TkDefaultFont").actual())
         self.font.configure(size=DEFAULT_FONT_SIZE)
 
-        search_row = ttk.Frame(self)
-        search_row.grid(row=0, column=0, pady=(0, 4), sticky="ew")
+        search_row = self.search_row = ttk.Frame(self)
+        search_row.grid(row=0, column=0, pady=(0, SEARCH_GAP), sticky="ew")
         self.search_icon = ttk.Label(search_row)
         self.search_icon.pack(side="left")
         self.search = tk.StringVar(self)

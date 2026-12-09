@@ -11,13 +11,15 @@ import ttkbootstrap as tb
 
 from chatter.add_connection_dialog import AddConnectionDialog
 from chatter.address import format_key
+from chatter.colors import readable_on
 from chatter.config import APP_TITLE, DEFAULT_PORT
 from chatter.connect_help import ConnectHelpDialog, local_ips
-from chatter.connection_list import ConnectionList
+from chatter.connection_list import ICON_GAP, SEARCH_DELAY_MS, SEARCH_GAP, ConnectionList
 from chatter.connections import Connections
 from chatter.dialogs import Dialogs
 from chatter.encryption_badge import EncryptionBadge
 from chatter.firewall_help import FirewallHelpDialog
+from chatter.icons import IconCache
 from chatter.keyring import Decoded, KeyRing, UnreadablePasswordError
 from chatter.lock_screen import LockScreen
 from chatter.lock_settings import LockSettingsDialog
@@ -41,6 +43,7 @@ from chatter.theme import (
     frame_bg,
 )
 from chatter.title_flasher import TitleFlasher
+from chatter.tooltip import Tooltip
 from chatter.widgets import MessageInput
 
 DRAIN_MS = 100
@@ -87,6 +90,12 @@ class ChatApp:
         self._flash_on = False
         self._flash_job: str | None = None
         self._poll_job: str | None = None
+        # Log search: the text in effect (set after the typing pause), its pending job, the last
+        # search's ((view, text, view_version), messages, total), and the total the heading shows.
+        self._log_needle = ""
+        self._log_search_job: str | None = None
+        self._search_cache: tuple | None = None
+        self._match_total: int | None = None
         self.connections = Connections(
             store, on_added=self._on_connection_added, on_deleted=self._on_connection_deleted,
             on_changed=self._on_connection_changed, is_locked=lambda: self.lock.is_locked,
@@ -115,10 +124,11 @@ class ChatApp:
         root.minsize(940, 480)  # wide enough for the whole log header with "All Messages"
 
         # Two panes with a draggable divider between them (its position is saved):
-        #   Connections pane: "Connections" heading, connection list
+        #   Connections pane: "Connections" heading, search box, connection list
         #   chat pane:        "Logs for: ..." + log controls, badge, server status;
-        #                     log + message input
-        # The heading row is as tall in both panes, so the list and the log line up.
+        #                     log search box, log + message input
+        # The heading and search rows are as tall in both panes, so the search boxes line up,
+        # and so do the list and the log.
         # Adding a connection and the server live in the Settings menu.
         frame = self.main_frame = ttk.Frame(root)
         frame.grid(row=0, column=0, sticky="nsew")
@@ -142,6 +152,10 @@ class ChatApp:
         self.panes.bind("<ButtonRelease-1>", self._on_divider_released)
         self._build_connections_panel(frame, self._list_pane)
         self._build_log_panel(frame, self._chat_pane)
+        self.list_search_tip = self._add_tooltip(
+            "Search connections", self.connection_list.search_icon, self.connection_list.search_entry)
+        self.log_search_tip = self._add_tooltip(
+            "Search the log", self.log_search_icon, self.log_search_entry)
         # Unlocked until main() calls lock.start(); locking closes any open dialog.
         self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all,
                                on_unlock=self._on_unlock, on_reset=self._on_reset)
@@ -154,7 +168,8 @@ class ChatApp:
 
     # The widgets of both panes are children of main_frame, gridded into the panes
     # (in_=pane), so the Tab order can cross the divider: Delete Logs, Freeze, Lock,
-    # then the list (focus order follows the widget tree, not the layout).
+    # the Connections search, the list, the log search, then the message box (focus
+    # order follows the widget tree, not the layout).
     def _build_connections_panel(self, frame: ttk.Frame, pane: ttk.Frame) -> None:
         ttk.Label(frame, text="Connections", font=HEADING_FONT).grid(
             in_=pane, row=0, column=0, padx=(10, 0), pady=HEADER_PADY, sticky="w")
@@ -169,7 +184,7 @@ class ChatApp:
     def _build_log_panel(self, frame: ttk.Frame, pane: ttk.Frame) -> None:
         header = ttk.Frame(frame)
         header.grid(in_=pane, row=0, column=0, padx=(PANE_GAP, 10), pady=HEADER_PADY, sticky="ew")
-        header.lower(self.connection_list)  # Tab order: Delete Logs, Freeze, Lock, then the list
+        header.lower(self.connection_list)  # Tab order: Delete Logs, Freeze, Lock, then the Connections
         # The heading rows of both panes are as tall (the buttons set the height).
         header.bind("<Configure>", lambda e: self._list_pane.grid_rowconfigure(
             0, minsize=e.height + sum(HEADER_PADY)))
@@ -197,12 +212,44 @@ class ChatApp:
         body.grid(in_=pane, row=1, column=0, padx=(PANE_GAP, 10), sticky="nsew")
         pane.grid_rowconfigure(1, weight=1)
         pane.grid_columnconfigure(0, weight=1)
-        body.grid_rowconfigure(0, weight=1)
+        body.grid_rowconfigure(1, weight=1)
         body.grid_columnconfigure(0, weight=1)
+        search_row = ttk.Frame(body)
+        search_row.grid(row=0, column=0, pady=(0, SEARCH_GAP), sticky="ew")
+        self.log_search_icon = ttk.Label(search_row)
+        self.log_search_icon.pack(side="left")
+        self.log_search = tk.StringVar(self.root)
+        self.log_search_entry = ttk.Entry(search_row, textvariable=self.log_search)
+        self.log_search_entry.pack(side="left", fill="x", expand=True)
+        self.log_search.trace_add("write", self._schedule_log_search)
+        self.log_search_entry.bind("<Escape>", lambda e: self.clear_log_search())
+        self._search_icons = IconCache(search_row)
+        # The two search rows are as tall (each the taller of the two), so their entries line
+        # up and the list and the log start on the same line below them.
+        list_row = self.connection_list.search_row
+        list_row.bind("<Configure>", lambda e: body.grid_rowconfigure(0, minsize=e.height + SEARCH_GAP))
+        search_row.bind("<Configure>", lambda e: self.connection_list.grid_rowconfigure(
+            0, minsize=e.height + SEARCH_GAP))
         self.log_view = LogView(body, self._on_log_peer_click, on_need_more=self.refresh)
-        self.log_view.grid(row=0, column=0, sticky="nsew")
+        self.log_view.grid(row=1, column=0, sticky="nsew")
         self.message_input = MessageInput(body, self.send)
-        self.message_input.grid(row=1, column=0, columnspan=2, pady=(8, 0), sticky="ew")
+        self.message_input.grid(row=2, column=0, columnspan=2, pady=(8, 0), sticky="ew")
+
+    def _add_tooltip(self, text: str, *widgets: tk.Widget) -> Tooltip:
+        """Show `text` beside the pointer while it is over any of `widgets`."""
+        tip = Tooltip(self.main_frame)
+        for widget in widgets:
+            widget.bind("<Enter>", lambda e: tip.show(text, e.x_root, e.y_root), add="+")
+            widget.bind("<Leave>", lambda e: tip.hide(), add="+")
+        return tip
+
+    def _update_log_search_icon(self) -> None:
+        """The magnifier before the log search, sized to the log font, in the theme's text color."""
+        palette = current_palette()
+        size = max(12, self.log_view.font.metrics("linespace") - 4)  # as ConnectionList.icon_size
+        self._search_icons.clear()
+        self.log_search_icon.configure(
+            image=self._search_icons.get("magnifier", readable_on(palette.fg, palette.bg), size, ICON_GAP))
 
     # The divider
     def list_pane_width(self) -> int:
@@ -281,6 +328,7 @@ class ChatApp:
         add = self.dialogs.get("add_connection")
         if add is not None and add.winfo_exists():
             add.color_picker.set_palette(palette)
+        self._update_log_search_icon()
         self._update_heading()
         self._update_recipient()
         self.refresh()
@@ -288,6 +336,7 @@ class ChatApp:
     def set_log_font_size(self, size: int) -> None:
         self.prefs.log_font_size = size
         self.log_view.set_font_size(size)
+        self._update_log_search_icon()
 
     def set_list_font_size(self, size: int) -> None:
         self.prefs.list_font_size = size
@@ -542,6 +591,7 @@ class ChatApp:
         """Read connections and messages and start the server, the first time the
         vault is open only (later unlocks find them loaded; the server kept saving
         while locked). A server that can't start says so in the log, no pop-up."""
+        self._search_cache = None  # what can be decrypted may have changed with no row changing
         if self._loaded:
             return
         self._loaded = True
@@ -567,6 +617,7 @@ class ChatApp:
         # dropped, and the outcome of one still in flight is discarded when it arrives.
         self.events.forget_sends()
         self._loaded = False
+        self._search_cache = None
         self.keyring.update([])
         self.log_view.clear()
         self.connection_list.set_connections([])
@@ -574,9 +625,10 @@ class ChatApp:
         self.set_target(None)
         self._update_heading()
         # Typed text belongs to the owner too: the draft, Up history and undo stack
-        # and the search box (locking closed the Add Connection dialog).
+        # and both search boxes (locking closed the Add Connection dialog).
         self.message_input.forget()
         self.connection_list.clear_search()
+        self.clear_log_search()
 
     def _on_connections_reloaded(self, conns: list[Connection]) -> None:
         self.badge.set_state(all(c.encrypted for c in conns))
@@ -630,19 +682,55 @@ class ChatApp:
         self.refresh()
 
     def refresh(self) -> None:
-        """Redraw the log for the current filter (LogView skips unchanged redraws).
-        Nothing is read while the vault is closed."""
+        """Redraw the log for the current filter and log search (LogView skips unchanged
+        redraws). Nothing is read while the vault is closed."""
         if self.store.vault is None:
             return
         conns = self.store.connections()
         key = self.connection_list.selected()
-        if key is None:
-            messages = self.store.messages(limit=self.log_view.limit)
-        else:  # every port for the connection's saved address (the key is never parsed)
-            address = next((c.ip for c in conns if c.key == key), None)
-            messages = [] if address is None else self.store.messages(peer=address, limit=self.log_view.limit)
+        # Every port for the connection's saved address (the key is never parsed); None: all.
+        address = None if key is None else next((c.ip for c in conns if c.key == key), None)
+        gone = key is not None and address is None  # deleted meanwhile
+        total = None
+        if self._log_needle:
+            messages, total = ([], 0) if gone else self._search_log(address)
+        else:
+            messages = [] if gone else self.store.messages(peer=address, limit=self.log_view.limit)
         self.log_view.show(messages, {c.key: c.color for c in conns},
-                           {c.key: c.nickname for c in conns if c.nickname}, {c.key: c.ip for c in conns})
+                           {c.key: c.nickname for c in conns if c.nickname}, {c.key: c.ip for c in conns},
+                           highlight=self._log_needle)
+        if total != self._match_total:
+            self._match_total = total
+            self._update_heading()
+
+    def _search_log(self, address: str | None) -> tuple[list[Message], int]:
+        """The view's newest matches and their total. Searching decrypts the view's whole
+        history, so it runs again only when the view, the search text or the view's rows change."""
+        view = (address, self._log_needle, self.store.view_version(address))
+        if self._search_cache is None or self._search_cache[0] != view:
+            self._search_cache = (view, *self.store.search_messages(self._log_needle, address))
+        return self._search_cache[1], self._search_cache[2]
+
+    def _schedule_log_search(self, *_) -> None:
+        if self._log_search_job is not None:
+            self.root.after_cancel(self._log_search_job)
+        self._log_search_job = self.root.after(SEARCH_DELAY_MS, self.apply_log_search)
+
+    def apply_log_search(self) -> None:
+        """Search the log for the text in the box now, without waiting for the typing pause."""
+        if self._log_search_job is not None:
+            self.root.after_cancel(self._log_search_job)
+            self._log_search_job = None
+        self._log_needle = self.log_search.get().strip()
+        if not self._log_needle and self._match_total is not None:
+            self._match_total = None
+            self._update_heading()
+        self.refresh()
+
+    def clear_log_search(self) -> None:
+        """Empty the log search box and show the normal log at once."""
+        self.log_search.set("")
+        self.apply_log_search()
 
     def delete_logs(self) -> None:
         key = self.connection_list.selected()
@@ -665,13 +753,16 @@ class ChatApp:
         messagebox.showinfo("Logs Deleted", f"All logs for {label} have been deleted.")
 
     def _update_heading(self) -> None:
-        """'Logs for: <name>' in the connection's color (theme text color for all messages)."""
+        """'Logs for: <name>' in the connection's color (theme text color for all messages),
+        followed by ' · N matches' while the log is searched."""
         key = self.connection_list.selected()
+        total = self._match_total
+        suffix = "" if total is None else f" · {total} match{'' if total == 1 else 'es'}"
         if key is None:
-            self.log_heading.config(text="Logs for: All Messages", foreground="")
+            self.log_heading.config(text=f"Logs for: All Messages{suffix}", foreground="")
             return
         color = self.store.connection_colors().get(key)
-        self.log_heading.config(text=f"Logs for: {self.connections.name_for(key)}",
+        self.log_heading.config(text=f"Logs for: {self.connections.name_for(key)}{suffix}",
                                 foreground=current_palette().ink(color))
 
     def _on_log_peer_click(self, peer: str) -> None:
@@ -702,7 +793,7 @@ class ChatApp:
             self.dialogs.close_all()
             self.lock.stop()
             self.root.config(menu="")
-            for job in (self._drain_job, self._poll_job, self._flash_job):
+            for job in (self._drain_job, self._poll_job, self._flash_job, self._log_search_job):
                 if job is not None:
                     self.root.after_cancel(job)
             for sequence in ROOT_BINDINGS:
@@ -712,7 +803,8 @@ class ChatApp:
             self.flasher.stop()
         except tk.TclError:
             pass  # the window is already destroyed
-        self._drain_job = self._poll_job = self._flash_job = self._freeze_trace = None
+        self._drain_job = self._poll_job = self._flash_job = self._log_search_job = None
+        self._freeze_trace = None
         # Finalize Tk objects left in reference cycles here, on the Tk thread: a later
         # automatic collection could run their Tcl calls on a network thread.
         gc.collect()

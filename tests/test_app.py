@@ -1432,3 +1432,151 @@ def test_retries_run_after_the_batch_notices_and_failure_dialogs(app, monkeypatc
     # A retry that redrew the log wiped the notices: they are shown again.
     assert order == [("notice", "boom"), ("error", "Failed to send message: no route"),
                      ("retry", "carl.test:7000"), ("notice", "boom")]
+
+
+# Log search (v2.5.0)
+ANN, BO = "10.0.5.1:7000", "10.0.5.2:7000"
+
+
+def seed_search(app):
+    app.add_connection("10.0.5.1", "7000", "Ann", CORAL)
+    app.add_connection("10.0.5.2", "7000", "Bo", SKY)
+    lines = [("10.0.5.1", "I like potato soup"), ("10.0.5.2", "no match here"),
+             ("10.0.5.2", "POTATO salad"), ("10.0.5.1", "tomato")]
+    for i, (ip, text) in enumerate(lines):
+        app.store.save_message(Message(f"2026-01-01 00:00:0{i}", ip, 7000, text, "in"))
+    app.refresh()
+
+
+def log_lines(app):
+    return [line for line in log_text(app).splitlines() if line]
+
+
+def search_log(app, text):
+    app.log_search.set(text)
+    app.apply_log_search()  # what the typing pause runs
+
+
+def test_log_search_filters_after_pause(app, tk_root):
+    seed_search(app)
+    assert len(log_lines(app)) == 4
+    app.log_search.set("Potato")
+    app.refresh()  # no pause yet: still the whole log
+    assert len(log_lines(app)) == 4 and heading(app) == ALL_HEADING
+    assert any("apply_log_search" in s for s in pending_after_scripts(tk_root))
+    app.apply_log_search()
+    assert log_lines(app) == ["Ann: I like potato soup", "Bo: POTATO salad"]
+    assert heading(app) == f"{ALL_HEADING} · 2 matches"
+    assert not any("apply_log_search" in s for s in pending_after_scripts(tk_root))
+    assert app.log_search_entry.bind("<Escape>")
+    app.clear_log_search()  # what Escape does
+    assert len(log_lines(app)) == 4 and heading(app) == ALL_HEADING
+    assert app.log_search.get() == ""
+
+
+def test_log_search_follows_view(app):
+    seed_search(app)
+    search_log(app, "potato")
+    app.select_log_filter(BO)
+    assert log_lines(app) == ["Bo: POTATO salad"]
+    assert heading(app) == "Logs for: Bo · 1 match"
+    assert app.log_search.get() == "potato"  # switching the view keeps the search
+    app.select_log_filter(None)
+    assert heading(app) == f"{ALL_HEADING} · 2 matches"
+
+
+def test_log_search_does_not_redecrypt_every_poll(app, monkeypatch):
+    seed_search(app)
+    calls = []
+    real = app.store.search_messages
+    monkeypatch.setattr(app.store, "search_messages", lambda *a, **k: calls.append(a) or real(*a, **k))
+    search_log(app, "potato")
+    for _ in range(3):
+        app._poll()
+    assert len(calls) == 1
+    app.store.save_message(Message("2026-01-01 00:01:00", "10.0.5.1", 7000, "more potato", "in"))
+    app.store.save_message(Message("2026-01-01 00:01:01", "10.0.5.1", 7000, "carrot", "in"))
+    app._poll()
+    assert len(calls) == 2
+    assert log_lines(app)[-1] == "Ann: more potato" and "carrot" not in log_text(app)
+    assert heading(app) == f"{ALL_HEADING} · 3 matches"
+    app._poll()
+    assert len(calls) == 2
+    app.lock.lock()
+    assert app.lock.try_unlock(TEST_PW)  # what can be decrypted may have changed
+    app._poll()
+    assert len(calls) == 3
+
+
+def test_matches_highlighted(app):
+    seed_search(app)
+    search_log(app, "POTATO")
+    text = app.log_view.text
+    ranges = text.tag_ranges("match")
+    assert [text.get(a, b) for a, b in zip(ranges[::2], ranges[1::2], strict=True)] == ["potato", "POTATO"]
+
+
+def test_highlight_readable_on_light_theme(app):
+    seed_search(app)
+    search_log(app, "potato")
+    text = app.log_view.text
+    try:
+        for theme in ("darkly", "flatly"):
+            app.set_theme(theme)
+            assert text.tag_ranges("match")
+            fg, bg = str(text.tag_cget("match", "foreground")), str(text.tag_cget("match", "background"))
+            assert contrast_ratio(fg, bg) >= 4.5
+            assert bg.lower() != current_palette().bg.lower()
+    finally:
+        app.set_theme("darkly")
+
+
+def test_search_boxes_line_up(app, tk_root):
+    resize(tk_root, "1000x800")
+    lst = app.connection_list
+    for list_size, log_size in ((8, 8), (12, 12), (20, 20), (8, 20), (20, 8)):
+        app.set_list_font_size(list_size)
+        app.set_log_font_size(log_size)
+        for _ in range(3):
+            tk_root.update()
+        assert abs(lst.search_entry.winfo_rooty() - app.log_search_entry.winfo_rooty()) <= 1
+        assert abs(lst.tree.winfo_rooty() - app.log_view.winfo_rooty()) <= 1  # list and log tops
+        assert lst.winfo_y() == app.log_view.master.winfo_y()
+
+
+def test_tab_order_with_log_search(app, tk_root):
+    show(tk_root)
+    header = {str(w.cget("text")): w for w in app.log_heading.master.winfo_children()
+              if w.winfo_class() in ("TButton", "TCheckbutton")}
+    lst = app.connection_list
+    expected = [header["Freeze"], header["Lock"], lst.search_entry, lst.tree, app.log_search_entry,
+                app.message_input._text]
+    order, widget = [], header["Delete Logs"]
+    for _ in expected:
+        widget = widget.tk_focusNext()
+        order.append(widget)
+    assert order == expected
+
+
+def test_reset_clears_log_search(app, tk_root):
+    seed_search(app)
+    search_log(app, "potato")
+    app.log_search.set("potat")  # the search job is still pending
+    app.lock.lock()
+    app.lock._ask_reset = lambda: True
+    assert app.lock.reset()
+    assert app.log_search.get() == ""
+    assert app._log_search_job is None
+    assert heading(app) == ALL_HEADING
+    assert log_text(app).strip() == ""
+
+
+def test_search_boxes_have_tooltips(app, tk_root, monkeypatch):
+    show(tk_root)
+    shown = []
+    for tip in (app.list_search_tip, app.log_search_tip):
+        monkeypatch.setattr(tip, "show", lambda text, x, y: shown.append(text))
+    lst = app.connection_list
+    for widget in (lst.search_icon, lst.search_entry, app.log_search_icon, app.log_search_entry):
+        widget.event_generate("<Enter>")
+    assert shown == ["Search connections"] * 2 + ["Search the log"] * 2

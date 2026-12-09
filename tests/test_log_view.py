@@ -222,6 +222,24 @@ def test_legacy_rows_fall_back_by_their_saved_address(view):
     assert RED in tags_at(view, "pc")
 
 
+def match_texts(view):
+    ranges = view.text.tag_ranges("match")
+    return [view.text.get(start, end) for start, end in zip(ranges[::2], ranges[1::2], strict=True)]
+
+
+def test_matches_highlighted(view):
+    msgs = [msg(1, "Potato and pOTATO"), msg(2, "nothing here"), msg(3, "potato", "out", status="failure")]
+    names = {"10.0.0.1:5000": "Potato"}
+    view.show(msgs, {"10.0.0.1:5000": RED}, names, highlight="potato")
+    assert match_texts(view) == ["Potato", "pOTATO", "potato"]  # message text only, never the name
+    index = view.text.tag_ranges("match")[0]
+    assert view.text.tag_names(index)[-1] == "match"  # drawn over the sender's color
+    assert view.show(msgs, {"10.0.0.1:5000": RED}, names, highlight="failed") is True
+    assert match_texts(view) == []  # nor the " (FAILED)" suffix
+    assert view.show(msgs, {"10.0.0.1:5000": RED}, names) is True
+    assert match_texts(view) == []
+
+
 def test_font_size_and_light_palette(view):
     view.set_font_size(16)
     assert view.font.cget("size") == 16
