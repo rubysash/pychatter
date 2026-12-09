@@ -1,3 +1,4 @@
+import queue
 import threading
 import time
 from types import SimpleNamespace
@@ -6,6 +7,7 @@ from chatter import messaging, wire
 from chatter.address import format_key
 from chatter.keyring import KeyRing, UnknownConnectionError, UnreadablePasswordError
 from chatter.messaging import MessageEvents
+from chatter.network import ChatServer
 from chatter.resolver import Resolver
 
 
@@ -354,3 +356,101 @@ def test_refresh_addresses_outcome_dropped_after_reset():
     gate.set()
     assert _wait_for(lambda: events.queue.qsize())
     assert events.take() == []
+
+
+# File transfer (v2.7.0): sealed controls and generation-bound file events
+def _control_pair(password="pw"):
+    """A real ChatServer on 127.0.0.1 with a receiving ring, and a sending MessageEvents that knows it."""
+    inbox = queue.Queue()
+    server = ChatServer(lambda ip, port, data: inbox.put((ip, data)), lambda text: None)
+    port = server.start(0)
+    sender = KeyRing()
+    sender.update([_conn("127.0.0.1", port, password)])
+    receiver = KeyRing()
+    receiver.update([_conn("127.0.0.1", 6000, "pw")])
+    return server, port, MessageEvents(sender), receiver, inbox
+
+
+def test_send_control_reaches_server_and_reports_sent():
+    server, port, events, receiver, inbox = _control_pair()
+    try:
+        ctl = {"kind": "file_accept", "file_id": "ab"}
+        events.send_control("127.0.0.1", port, ctl)
+        events.join_senders(3)
+        ip, data = inbox.get(timeout=3)
+        decoded = receiver.decode(ip, data, time.time())
+        assert decoded.status == "success" and decoded.control == ctl
+        [(kind, got, msg_id)] = events.take()
+        assert (kind, got) == ("control_sent", ctl) and msg_id == decoded.msg_id
+    finally:
+        server.stop()
+
+
+def test_send_control_without_password_fails():
+    server, port, events, _receiver, inbox = _control_pair(password="")
+    try:
+        ctl = {"kind": "file_cancel", "file_id": "ab"}
+        events.send_control("127.0.0.1", port, ctl)
+        events.join_senders(3)
+        [(kind, got, error)] = events.take()
+        assert (kind, got) == ("control_failed", ctl) and isinstance(error, ValueError)
+        assert inbox.empty()
+    finally:
+        server.stop()
+
+
+def test_poster_events_dropped_after_forget_sends():
+    events = MessageEvents(KeyRing())
+    post = events.poster()
+    events.forget_sends()
+    post("file_progress", "id", 1)
+    assert events.take() == []
+
+
+def test_poster_events_kept_in_same_generation():
+    events = MessageEvents(KeyRing())
+    post = events.poster()
+    post("file_progress", "id", 1)
+    assert events.take() == [("file_progress", "id", 1)]
+
+
+def test_controls_and_texts_keep_order():
+    server, port, events, receiver, inbox = _control_pair()
+    try:
+        events.send("127.0.0.1", port, "one")
+        events.send_control("127.0.0.1", port, {"kind": "file_decline", "file_id": "x"})
+        events.send("127.0.0.1", port, "three")
+        events.join_senders(3)
+        decoded = []
+        for _ in range(3):
+            ip, data = inbox.get(timeout=3)
+            decoded.append(receiver.decode(ip, data, time.time()))
+        assert [(d.text, d.control and d.control["kind"]) for d in decoded] == [
+            ("one", None), ("", "file_decline"), ("three", None)]
+        assert [e[0] for e in events.take()] == ["sent", "control_sent", "sent"]
+    finally:
+        server.stop()
+
+
+def test_unsent_control_handed_back_on_close(monkeypatch):
+    release = threading.Event()
+    calls = []
+
+    def stuck_send(ip, port, data):
+        calls.append(data)
+        release.wait(5)
+
+    monkeypatch.setattr(messaging, "send_message", stuck_send)
+    ring = KeyRing()
+    ring.update([_conn("10.0.0.1", 7000, "pw")])
+    events = MessageEvents(ring)
+    events.send("10.0.0.1", 7000, "in flight")
+    ctl = {"kind": "file_cancel", "file_id": "ab"}
+    events.send_control("10.0.0.1", 7000, ctl)
+    assert _wait_for(lambda: calls)
+    events.join_senders(0.2)
+    [(kind, got, error)] = events.take()
+    assert (kind, got) == ("control_failed", ctl) and isinstance(error, TimeoutError)
+    release.set()
+    time.sleep(0.2)
+    assert len(calls) == 1
