@@ -507,6 +507,48 @@ def test_resume_over_a_wrong_piece_on_disk_fails_the_checksum(env):
     assert source.reads == [2, 3, 4]
 
 
+def test_error_without_a_message_names_its_type(env):
+    class Broken:
+        def problem(self):
+            return None
+
+        def read(self, index):
+            raise ValueError()
+
+    env.expect("bug", b"x" * 3000)
+    env.upload("bug", 3000, Broken())
+    assert collect(env.outbox)[-1] == ("file_finished", "bug", "interrupted", "unexpected error (ValueError)")
+    env.join()
+
+
+def test_cancel_during_resume_check_stops_quietly(env, monkeypatch):
+    path, data = env.source_file(6 * 1024)
+    e = env.expect("chk", data)
+    ef = EncryptedFile(e.path, e.file_key, "chk")
+    for i in range(4):
+        ef.append(i, data[i * 1024:(i + 1) * 1024])
+    real = EncryptedFile.read_piece
+    reads: list[int] = []
+    at_one, gate = threading.Event(), threading.Event()
+
+    def gated(self, index):
+        reads.append(index)
+        if index == 1:
+            at_one.set()
+            gate.wait(5)
+        return real(self, index)
+
+    monkeypatch.setattr(EncryptedFile, "read_piece", gated)
+    env.upload("chk", len(data), env.plain_source(path))
+    assert at_one.wait(5)
+    env.registry.cancel("chk")
+    gate.set()
+    env.join()
+    assert reads == [0, 1]
+    assert drain(env.inbox) == []
+    assert collect(env.outbox)[-1][2] in ("refused", "interrupted")
+
+
 @pytest.mark.parametrize("where", ["problem", "read"])
 def test_unexpected_error_in_an_upload_still_ends_it(env, where):
     class Broken:

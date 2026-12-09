@@ -709,6 +709,48 @@ def test_unexpected_error_while_preparing_fails_the_line(env, tmp_path, monkeypa
     assert row.file.state == "failed" and "bad data" in row.file.reason and env.events.sent == []
 
 
+def test_error_without_a_message_names_its_type_while_preparing(env, tmp_path, monkeypatch):
+    def broken_hash(path, cancel):
+        raise ValueError()
+
+    monkeypatch.setattr(files, "hash_file", broken_hash)
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"some notes")
+    assert env.fm.send_file(KEY, path) is None
+    file_id = env.store.file_messages()[-1].file.id
+    deadline = time.monotonic() + 5
+    while not env.events.posted:
+        assert time.monotonic() < deadline, "no file_prepared"
+        time.sleep(0.01)
+    env.fm.close(5)
+    (event,) = env.events.posted
+    env.fm.on_event(*event)
+    assert env.row(file_id).file.reason == "couldn't prepare the file (ValueError)"
+
+
+@pytest.mark.parametrize("state", ["preparing", "sending"])
+def test_save_as_waits_while_the_file_is_still_sending(env, tmp_path, state):
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"original")
+    file_id = sent_original(env, path)
+    env.fm._update(env.row(file_id), state=state)  # load() would have ended a stale one
+    dest = tmp_path / "copy.png"
+    env.fm.save_as(file_id, dest)
+    assert env.fm.take_notices() == ["Wait until photo.png has finished sending, then save it."]
+    assert not dest.exists() and env.fm.live().get(file_id, ("",))[0] != "saving"
+    assert file_id not in env.fm._saves
+
+
+def test_save_as_works_again_once_the_send_ended(env, tmp_path):
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"original")
+    file_id = sent_original(env, path, state="failed")
+    dest = tmp_path / "copy.png"
+    env.fm.save_as(file_id, dest)
+    pump_until_saved(env)
+    assert dest.read_bytes() == b"original" and env.fm.take_notices() == ["Saved photo.png"]
+
+
 def test_file_gone_while_preparing_says_so(env, tmp_path):
     path = tmp_path / "notes.txt"
     path.write_bytes(b"some notes")

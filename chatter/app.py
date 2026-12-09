@@ -178,7 +178,7 @@ class ChatApp:
         # A reset stops transfers before the data (and files/) goes: nothing more is written or posted.
         self.lock = LockScreen(root, frame, self.store, on_lock=self.dialogs.close_all,
                                on_unlock=self._on_unlock, on_reset=self._on_reset,
-                               before_reset=self.files.forget)
+                               before_reset=self._before_reset)
         self.menubar = install_menubar(root, [
             ("Settings", self._make_settings_menu),
             ("Help", lambda bar: command_menu(bar, [("How to Connect…", self.open_connect_help),
@@ -931,6 +931,12 @@ class ChatApp:
             if error:
                 self.log_view.append_notice(error)
         self.auto_delete.start()  # now (in steps, after this) and every hour, also while locked
+
+    def _before_reset(self) -> None:
+        """Runs before the wipe. If the wipe then fails, _on_reset never runs: the files are already
+        forgotten, so the next unlock must reload them."""
+        self.files.forget()
+        self._loaded = False
 
     def _on_reset(self) -> None:
         """Forgotten lock password: the data is wiped, so drop everything decrypted

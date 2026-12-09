@@ -559,7 +559,7 @@ class FileManager:
             except OSError as e:
                 error = f"can't read the file ({e})"
             except Exception as e:  # a bug or an odd file: the line must never stay "preparing"
-                error = f"couldn't prepare the file ({e or type(e).__name__})"
+                error = f"couldn't prepare the file ({str(e) or type(e).__name__})"
             if not cancel.is_set():
                 post("file_prepared", info.id, sha256, thumb, error)
 
@@ -724,6 +724,10 @@ class FileManager:
         if m is None or file_id in self._saves:
             return
         f = m.file
+        if m.direction == "out" and f.state in ("preparing", "sending"):
+            # The upload and the save would share one live entry and overwrite each other's progress.
+            self._notice(f"Wait until {f.name} has finished sending, then save it.")
+            return
         ef = self._stored_copy(m)
         original = None
         if ef is None:

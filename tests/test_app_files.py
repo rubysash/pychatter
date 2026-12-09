@@ -414,6 +414,26 @@ def test_reset_stops_a_transfer_before_wiping(app, peer, tmp_path, monkeypatch):
     assert [e for e in later if e[0].startswith("file_")] == [] and controls == []
 
 
+def test_failed_reset_wipe_reloads_files_at_next_unlock(app, monkeypatch):
+    add_ann(app, PW)
+    row_id, info = stored_row(app, "interrupted")  # waits for the sender's retry
+    app.files.load()
+    assert info.id in app.files.registry._expected
+
+    def broken():
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(app.store, "reset_encrypted_data", broken)
+    app.lock.lock()
+    app.lock._ask_reset = lambda: True
+    assert not app.lock.reset()
+    assert not app.files.registry._expected
+    app._on_unlock()
+    assert info.id in app.files.registry._expected
+    app.files.on_event("file_finished", info.id, "failed", "boom")
+    assert app.store.message(row_id).file.state == "failed"
+
+
 @pytest.mark.parametrize("action", ["close", "erase", "reset"])
 def test_incoming_transfers_stop_before_the_server(app, monkeypatch, action):
     """Stopping the server waits for its handler threads: file connections are shut first, so
@@ -456,4 +476,4 @@ def test_delete_file_survives_a_database_error(app, monkeypatch):
 
 
 def test_title_shows_version():
-    assert APP_TITLE.endswith("v2.7.0")
+    assert APP_TITLE.endswith("v2.7.1")

@@ -191,7 +191,7 @@ def upload(job: UploadJob, keyring: KeyRing, slots: threading.Semaphore,
             _upload(job, keyring, delays)
     except Exception as e:  # a bug or an odd source: the line must never stay "sending"
         if not job.cancel.is_set():
-            reason = f"unexpected error ({e or type(e).__name__})"
+            reason = f"unexpected error ({str(e) or type(e).__name__})"
             job.post("file_finished", job.file_id, "interrupted", reason)
     finally:
         slots.release()
@@ -407,6 +407,8 @@ class InboundRegistry:
             have = ef.pieces_on_disk(size)
             ef.truncate(have, size)  # drop a record cut short after the last whole piece
             for i in range(have):  # a resume: before the first reply (the sender waits longer for it)
+                if e.cancel.is_set():  # quit, Erase or reset: stop quietly, nothing to report
+                    return
                 digest.update(ef.read_piece(i))
         except (OSError, crypto.DecryptionError) as ex:
             self._finish(stream, e, FAILED, "failed", f"couldn't save the file ({ex})")
