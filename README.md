@@ -19,8 +19,9 @@ a name in the log shows when the message was sent and from which IP.*
 - Privacy at rest: contacts' addresses and every message's time and direction are encrypted on disk too,
   so a copy of `chat_app.db` doesn't say who you talk to or when. Per-contact auto-delete of old messages,
   **Keep** for messages you want to hold on to, and **Settings > Erase everything…**.
-- **Send files** to a contact with a password: 📎 **Attach…** or Ctrl+V for a screenshot. Images show a
-  thumbnail in the log, other files get **Save as…**; received files are stored encrypted (see Send files).
+- **Send files** to a contact with a password: 📎 **Attach…** or Ctrl+V for a screenshot. Received files
+  get **Save as…**, and images also show a thumbnail in the log; received files are stored encrypted (see
+  Send files).
 - A lock or biohazard icon on every connection, plus the badge next to Lock.
 - The server starts by itself when you unlock (saved port, default 6443); **Settings > Server…** and
   **Settings > Add Connection…** replace the old bottom row.
@@ -240,7 +241,8 @@ with the times they were seen. All of it is encrypted with the key your lock pas
 still shows** to someone who copies `chat_app.db` without the password: how many contacts and messages
 there are, their rough sizes, and which messages belong to the same (unnamed) contact. A file's line is a
 larger row than a message's (it carries the file's details and thumbnail), and `files/` holds one opaque file
-with a random name per stored file, its size showing roughly the file's size. Your settings are not
+with a random name per stored file; their sizes and timestamps show roughly how big the files are and when
+they were stored. Your settings are not
 encrypted: theme, font sizes, server port, divider width, the idle-lock minutes, the Unknown senders
 auto-delete days, the Files… limits and the name of the v1 backup file (if there is one).
 
