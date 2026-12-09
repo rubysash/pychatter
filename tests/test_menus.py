@@ -40,23 +40,24 @@ def test_settings_menu_items_call_back(tk_root):
                         on_server=lambda: calls.append("server"),
                         on_lock_settings=lambda: calls.append("lock"),
                         on_auto_delete=lambda: calls.append("auto-delete"),
+                        on_erase=lambda: calls.append("erase"),
                         on_theme=lambda name: calls.append(("theme", name)),
                         on_log_font_size=lambda size: calls.append(("log", size)),
                         on_list_font_size=lambda size: calls.append(("list", size)))
     try:
         labels = [None if menu.type(i) == "separator" else menu.entrycget(i, "label")
                   for i in range(menu.index("end") + 1)]
-        assert labels == ["Add Connection…", "Server…", None, "Lock Settings…", "Auto-delete…", None,
-                          "Theme", "Log Font Size", "Connections Font Size"]
+        assert labels == ["Add Connection…", "Server…", None, "Lock Settings…", "Auto-delete…",
+                          "Erase everything…", None, "Theme", "Log Font Size", "Connections Font Size"]
         assert _radio_values(menu.theme_menu) == list(THEMES)
         assert [int(v) for v in _radio_values(menu.log_font_menu)] == list(FONT_SIZES)
         assert (menu.theme.get(), menu.log_font_size.get(), menu.list_font_size.get()) == ("darkly", 10, 12)
-        for index in (0, 1, 3, 4):
+        for index in (0, 1, 3, 4, 5):
             menu.invoke(index)
         _invoke_label(menu.theme_menu, "Flatly")
         _invoke_label(menu.log_font_menu, "14")
         _invoke_label(menu.list_font_menu, "16")
-        assert calls == ["add", "server", "lock", "auto-delete",
+        assert calls == ["add", "server", "lock", "auto-delete", "erase",
                          ("theme", "flatly"), ("log", 14), ("list", 16)]
     finally:
         menu.destroy()

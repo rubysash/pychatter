@@ -9,6 +9,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 import ttkbootstrap as tb
 
+from chatter import crypto
 from chatter.add_connection_dialog import AddConnectionDialog
 from chatter.address import format_key
 from chatter.auto_delete import AutoDelete, removed_notice
@@ -20,10 +21,11 @@ from chatter.connection_list import ICON_GAP, SEARCH_DELAY_MS, SEARCH_GAP, Conne
 from chatter.connections import Connections
 from chatter.dialogs import Dialogs
 from chatter.encryption_badge import EncryptionBadge
+from chatter.erase_dialog import EraseDialog
 from chatter.firewall_help import FirewallHelpDialog
 from chatter.icons import IconCache
 from chatter.keyring import Decoded, KeyRing, UnreadablePasswordError
-from chatter.lock_screen import LockScreen
+from chatter.lock_screen import INCORRECT, SCRUB_FAILED, LockScreen
 from chatter.lock_settings import LockSettingsDialog
 from chatter.log_view import LogView
 from chatter.menus import SettingsMenu, command_menu, install_menubar
@@ -34,7 +36,7 @@ from chatter.resolver import Resolver
 from chatter.server_control import ServerControl
 from chatter.server_dialog import ServerDialog, ServerStatusLabel
 from chatter.sound import Sounds
-from chatter.storage import ChatStore, Connection, Message
+from chatter.storage import ChatStore, Connection, Message, ResetScrubError, delete_v1_backups, v1_backups
 from chatter.theme import (
     DEFAULT_LIST_PANE_WIDTH,
     MAX_LIST_PANE_WIDTH,
@@ -46,6 +48,7 @@ from chatter.theme import (
 )
 from chatter.title_flasher import TitleFlasher
 from chatter.tooltip import Tooltip
+from chatter.vault import DB_KEY_SETTING, Vault
 from chatter.widgets import MessageInput
 
 DRAIN_MS = 100
@@ -309,7 +312,7 @@ class ChatApp:
             menubar, theme=self.prefs.theme, log_font_size=self.prefs.log_font_size,
             list_font_size=self.prefs.list_font_size, on_add_connection=self.open_add_connection,
             on_server=self.open_server_dialog, on_lock_settings=self.open_lock_settings,
-            on_auto_delete=self.open_auto_delete, on_theme=self.set_theme,
+            on_auto_delete=self.open_auto_delete, on_erase=self.open_erase, on_theme=self.set_theme,
             on_log_font_size=self.set_log_font_size, on_list_font_size=self.set_list_font_size)
         return self.settings_menu
 
@@ -447,6 +450,65 @@ class ChatApp:
         if not self.freeze.get():
             self.refresh()
         self.log_view.append_notice(removed_notice(removed))  # after the redraw, which would wipe it
+
+    # Erase everything: only while unlocked, and only after the lock password.
+    def open_erase(self) -> EraseDialog | None:
+        """Open Settings → Erase everything (nothing while locked)."""
+        if self.lock.is_locked:
+            return None
+        return self.dialogs.open("erase", lambda: EraseDialog(
+            self.root, self.erase_everything, bool(v1_backups(self.store.db_path))))
+
+    def erase_everything(self, password: str, new_password: str = "", confirm: str = "") -> str | None:
+        """Check the lock password (and the new one, if given); then wipe contacts, history, seen
+        ids, settings (all but the idle-lock minutes) and the v1 backup, under a fresh data key
+        wrapped by the new password or the same one; drop everything in memory; and start the
+        server (on the default port: the saved one is gone) and auto-delete again. Theme, fonts
+        and divider keep their look until the next start. Returns None when done, else what the
+        dialog shows; while locked "" and nothing is done."""
+        if self.lock.is_locked:
+            return ""
+        if Vault.unlock(password, self.store.get_setting(DB_KEY_SETTING)) is None:
+            return INCORRECT
+        if new_password or confirm:
+            error = crypto.validate_password(new_password, confirm)
+            if error:
+                return error
+        vault, wrapped = Vault.create(new_password or password)
+        self.auto_delete.stop()
+        self.server_control.stop()
+        # As at a reset: queued events are never saved, queued sends never sent, and the
+        # outcome of a send or lookup still in flight is discarded when it arrives.
+        self.events.forget_sends()
+        problems = []
+        try:
+            self.store.erase_everything(vault, wrapped)
+        except ResetScrubError as e:  # erased; only the file scrub failed
+            problems.append(f"{SCRUB_FAILED} ({e})")
+        except Exception as e:  # nothing was erased: carry on as before
+            self._restart_after_erase()
+            return f"Erase failed: {e}"
+        problems += delete_v1_backups(self.store.db_path)
+        self.dialogs.close_all()  # they may show contacts that are gone
+        self._search_cache = None
+        self.connections.reload()  # the empty list and key ring
+        self.resolver.forget()
+        self.message_input.forget()  # the draft, Up history and undo stack
+        self.connection_list.clear_search()
+        self.set_target(None)
+        self.log_view.clear()
+        self.clear_log_search()
+        self.select_log_filter(None)
+        self._restart_after_erase()  # after the redraw, which would wipe its notice
+        for text in ("Everything was erased.", *problems):
+            self.log_view.append_notice(text)
+        return None
+
+    def _restart_after_erase(self) -> None:
+        error = self.server_control.start()
+        if error:
+            self.log_view.append_notice(error)
+        self.auto_delete.start()
 
     def _listen_port(self) -> int:
         return self.server_control.port or self.prefs.server_port or DEFAULT_PORT

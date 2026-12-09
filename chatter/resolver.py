@@ -52,6 +52,7 @@ class Resolver:
         self._lock = threading.Lock()
         self._answers: dict[str, _Answer] = {}
         self._inflight: dict[str, threading.Thread] = {}
+        self._generation = 0  # moves on at forget(): answers to older lookups are dropped
 
     def cached(self, host: str) -> frozenset[str]:
         """The last answer for `host` (possibly stale; empty if none). Never looks up."""
@@ -93,12 +94,13 @@ class Resolver:
         """
         waiting: dict[str, threading.Thread] = {}
         with self._lock:
+            generation = self._generation
             for host in dict.fromkeys(hosts):
                 if not self._is_stale_locked(host):
                     continue
                 thread = self._inflight.get(host)
                 if thread is None:
-                    thread = threading.Thread(target=self._resolve, args=(host,), daemon=True,
+                    thread = threading.Thread(target=self._resolve, args=(host, generation), daemon=True,
                                               name=f"resolve {host}")
                     self._inflight[host] = thread
                     thread.start()
@@ -107,22 +109,33 @@ class Resolver:
         for thread in waiting.values():
             thread.join(max(0.0, deadline - time.monotonic()))
         with self._lock:
+            if generation != self._generation:  # forgotten meanwhile
+                return
             for host, thread in waiting.items():
                 if thread.is_alive() and self._is_stale_locked(host):  # abandoned: keep the old answer
                     self._set_failed_locked(host)
 
-    def _resolve(self, host: str) -> None:
+    def forget(self) -> None:
+        """Drop every cached answer (Erase everything); lookups still running are not recorded."""
+        with self._lock:
+            self._answers.clear()
+            self._inflight.clear()
+            self._generation += 1
+
+    def _resolve(self, host: str, generation: int) -> None:
         try:
             ips = frozenset(self._lookup(host))
         except Exception:  # OSError from the resolver; anything else is no better
             ips = frozenset()
         with self._lock:
+            if self._inflight.get(host) is threading.current_thread():
+                del self._inflight[host]
+            if generation != self._generation:
+                return
             if ips:
                 self._answers[host] = _Answer(ips, self._clock() + self._ttl)
             else:
                 self._set_failed_locked(host)
-            if self._inflight.get(host) is threading.current_thread():
-                del self._inflight[host]
 
     def _set_failed_locked(self, host: str) -> None:
         old = self._answers.get(host)

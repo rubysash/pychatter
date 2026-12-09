@@ -13,7 +13,7 @@ from conftest import TEST_PW
 from test_network import needs_ipv6
 
 from chatter import app as app_module
-from chatter import messaging, wire
+from chatter import crypto, messaging, wire
 from chatter.add_connection_dialog import AddConnectionDialog
 from chatter.address import ADDRESS_ERROR, format_key
 from chatter.app import ChatApp
@@ -29,6 +29,7 @@ from chatter.rows import RowCipher
 from chatter.server_dialog import ServerDialog
 from chatter.storage import Message
 from chatter.theme import DEFAULT_LIST_PANE_WIDTH, MIN_LIST_PANE_WIDTH, current_palette, frame_bg
+from chatter.vault import DB_KEY_SETTING, Vault
 from chatter.widgets import NO_RECIPIENT
 
 CORAL = "#FF7B72"
@@ -1747,3 +1748,87 @@ def test_auto_delete_notice_only_when_something_went(app):
     app.freeze.set(True)
     app._on_auto_deleted(12)
     assert "Auto-delete removed 12 old messages" in log_text(app)
+
+
+# Erase everything (v2.6.0)
+NEW_PW = "Brand-New-Pass-456"
+
+
+@pytest.fixture
+def default_port(monkeypatch):
+    """A free port standing in for DEFAULT_PORT (a running PyChatter may hold the real one):
+    after Erase the saved port is gone, so the server starts on the default."""
+    with socket.socket() as s:
+        s.bind(("0.0.0.0", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setattr("chatter.theme.DEFAULT_PORT", port)
+    return port
+
+
+def test_erase_while_receiving(app, tk_root, default_port):
+    key = format_key("10.0.7.1", 7000)
+    app.add_connection("10.0.7.1", "7000", "Ann", CORAL)
+    app.store.save_message(Message("2026-01-01 00:00:00", "10.0.7.1", 7000, "old talk", "in"))
+    app.resolver.remember(CARL, {"127.0.0.1"})
+    backup = app.store.db_path.with_name("chat_app-v1-unencrypted.db")
+    backup.write_bytes(b"v1")
+    app.refresh()
+    app.events.received("10.0.7.2", 5555, b"arrived just now")  # queued, not drained yet
+    app.connection_list.search.set("An")
+    search_log(app, "talk")
+    app.message_input._text.insert("1.0", "half-typed draft")
+    assert app.target == key and app.keyring.addresses_for(key) == ["10.0.7.1"]
+    assert app.erase_everything(TEST_PW) is None
+    settle(tk_root, 0.3)  # the drain loop runs: nothing queued before the erase is saved
+    assert app.store.messages() == [] and app.store.connections() == []
+    assert len(app.connection_list.tree.get_children()) == 1  # only All Logs Combined
+    assert app.connection_list.search.get() == "" and app.log_search.get() == ""
+    assert app.message_input._text.get("1.0", "end").strip() == ""
+    assert app.target is None
+    assert app.keyring.addresses_for(key) == [] and app.resolver.cached(CARL) == frozenset()
+    assert heading(app) == ALL_HEADING
+    text = log_text(app)
+    assert "Everything was erased." in text
+    assert "old talk" not in text and "arrived just now" not in text
+    assert app.server_control.is_running and app.server_control.port == default_port
+    assert hourly_jobs(tk_root) == 1  # auto-delete runs again
+    assert not backup.exists()
+    assert Vault.unlock(TEST_PW, app.store.get_setting(DB_KEY_SETTING)) is not None
+
+
+def test_erase_needs_the_lock_password(app):
+    app.add_connection("10.0.7.1", "7000", "Ann", CORAL)
+    app.store.save_message(Message("2026-01-01 00:00:00", "10.0.7.1", 7000, "still here", "in"))
+    port, setting = app.server_control.port, app.store.get_setting(DB_KEY_SETTING)
+    assert app.erase_everything("Wrong-Password-1") == "Incorrect password."
+    assert app.erase_everything(TEST_PW, "weak", "weak") == crypto.validate_password("weak", "weak")
+    assert [c.nickname for c in app.store.connections()] == ["Ann"]
+    assert [m.text for m in app.store.messages()] == ["still here"]
+    assert app.store.get_setting(DB_KEY_SETTING) == setting and app.store.get_setting("server_port") == "0"
+    assert app.server_control.port == port and "Everything was erased." not in log_text(app)
+
+
+def test_erase_can_change_the_lock_password(app, default_port):
+    assert app.erase_everything(TEST_PW, NEW_PW, NEW_PW) is None
+    setting = app.store.get_setting(DB_KEY_SETTING)
+    assert Vault.unlock(NEW_PW, setting) is not None and Vault.unlock(TEST_PW, setting) is None
+    app.lock.lock()
+    assert app.lock.try_unlock(NEW_PW)
+
+
+def test_erase_logs_what_it_could_not_delete(app, default_port, monkeypatch):
+    monkeypatch.setattr(app_module, "delete_v1_backups", lambda db: ["Couldn't delete x.db: in use"])
+    assert app.erase_everything(TEST_PW) is None
+    text = log_text(app)
+    assert text.index("Everything was erased.") < text.index("Couldn't delete x.db: in use")
+
+
+def test_erase_does_nothing_while_locked(app):
+    app.add_connection("10.0.7.1", "7000", "Ann", CORAL)
+    assert "Erase everything…" in menu_labels(app.settings_menu)
+    app.lock.lock()
+    assert app.open_erase() is None
+    app.settings_menu.invoke("Erase everything…")
+    assert app.dialogs.get("erase") is None
+    assert app.erase_everything(TEST_PW) == ""
+    assert [c.nickname for c in app.store.connections()] == ["Ann"]

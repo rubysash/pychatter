@@ -5,6 +5,7 @@ import pytest
 from conftest import TEST_PW
 
 from chatter import config, storage
+from chatter.auth import IDLE_KEY
 from chatter.rows import RowCipher
 from chatter.storage import (
     AUTO_DELETE_UNKNOWN_KEY,
@@ -850,3 +851,121 @@ def test_delete_expired_refused_while_locked(store):
     store.vault = None
     with pytest.raises(RuntimeError):
         store.delete_expired(NOW)
+
+
+# Erase everything (v2.6.0)
+OLD_TEXTS = ("10.99.88.77", "Bartholomew", "2032-08-09 10:11:12")  # readable in a 2.5 table
+
+
+def fill_for_erase(store):
+    """A contact with a password, a message, a seen id, settings, and a 2.5 table left behind."""
+    store.save_connection("10.20.30.40", 6443, "#FF7B72", "Zebedee")
+    store.set_password("10.20.30.40", 6443, "first-password-1")
+    store.save_message(msg("10.20.30.40", 6443, "secret", "2031-07-04 05:06:07"))
+    store.add_seen("a" * 32, "2031-07-04 05:06:07")
+    store.set_setting("theme", "flatly")
+    store.set_setting(V1_NOTE_SETTING, "chat_app-v1-unencrypted.db")
+    store.set_unknown_auto_delete_days(30)
+    store.set_setting(IDLE_KEY, "7")
+    raw(store, "CREATE TABLE connections (ip TEXT, port INTEGER, nickname TEXT)")
+    raw(store, "INSERT INTO connections VALUES ('10.99.88.77', 5000, 'Bartholomew')")
+    raw(store, "CREATE TABLE messages (timestamp TEXT, ip TEXT)")
+    raw(store, "INSERT INTO messages VALUES ('2032-08-09 10:11:12', '10.99.88.77')")
+
+
+def sealed_blobs(store):
+    return [blob for table in ("connections2", "messages2", "seen2")
+            for (blob,) in raw(store, f"SELECT data FROM {table}")]
+
+
+def test_erase_everything_leaves_only_the_new_key_and_idle_minutes(store):
+    fill_for_erase(store)
+    blobs = sealed_blobs(store)
+    [(old_wrapped,)] = raw(store, "SELECT value FROM settings WHERE key = ?", DB_KEY_SETTING)
+    before = store.db_path.read_bytes()
+    assert len(blobs) == 3 and all(text.encode() in before for text in OLD_TEXTS)
+    new_vault, wrapped = Vault.create(TEST_PW)
+    store.erase_everything(new_vault, wrapped)
+    assert store.vault is new_vault
+    assert store.connections() == [] and store.messages() == [] and not store.is_seen("a" * 32)
+    assert sealed_blobs(store) == []
+    assert raw(store, "SELECT key, value FROM settings ORDER BY key") == [
+        (DB_KEY_SETTING, wrapped), (IDLE_KEY, "7")]
+    tables = {name for (name,) in raw(store, "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert not tables & set(storage.LEGACY_TABLES)
+    after = store.db_path.read_bytes()
+    for text in (*OLD_TEXTS, "flatly", old_wrapped, *blobs):
+        assert text.encode() not in after
+
+
+def test_erase_everything_destroys_the_old_key(store):
+    old_vault = store.vault
+    new_vault, wrapped = Vault.create(TEST_PW)
+    store.erase_everything(new_vault, wrapped)
+    store.save_connection("1.2.3.4", 5, "#FF7B72", "Ann")
+    unlocked = Vault.unlock(TEST_PW, store.get_setting(DB_KEY_SETTING))
+    assert unlocked is not None
+    [(row_id, fp, blob)] = raw(store, "SELECT id, fp, data FROM connections2")
+    assert RowCipher(unlocked).open("connections2", row_id, fp, blob)["nickname"] == "Ann"
+    assert RowCipher(old_vault).open("connections2", row_id, fp, blob) is None
+
+
+def test_erase_vacuum_failure_raises_after_erasing(store, monkeypatch):
+    store.save_message(msg("1.2.3.4", 1, "secret", "2026-01-01 00:00:01"))
+
+    def disk_full(self):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(ChatStore, "_vacuum", disk_full)
+    new_vault, wrapped = Vault.create(TEST_PW)
+    with pytest.raises(ResetScrubError, match="disk is full"):
+        store.erase_everything(new_vault, wrapped)
+    assert store.vault is new_vault
+    assert store.get_setting(DB_KEY_SETTING) == wrapped
+    assert raw(store, "SELECT COUNT(*) FROM messages2") == [(0,)]
+
+
+def test_erase_failing_before_commit_changes_nothing(store, monkeypatch):
+    store.save_message(msg("1.2.3.4", 1, "secret", "2026-01-01 00:00:01"))
+    store.set_setting("theme", "flatly")
+    vault, setting = store.vault, store.get_setting(DB_KEY_SETTING)
+    real_connect = sqlite3.connect
+
+    class Failing:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, *args):
+            if sql.startswith("DELETE FROM settings"):
+                raise sqlite3.OperationalError("disk I/O error")
+            return self._conn.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: Failing(real_connect(*a, **k)))
+    with pytest.raises(sqlite3.OperationalError):
+        store.erase_everything(*Vault.create(TEST_PW))
+    monkeypatch.setattr(sqlite3, "connect", real_connect)
+    assert store.vault is vault
+    assert store.get_setting(DB_KEY_SETTING) == setting and store.get_setting("theme") == "flatly"
+    assert [m.text for m in store.messages()] == ["secret"]
+
+
+def test_delete_v1_backups(tmp_path, monkeypatch):
+    db = tmp_path / "chat_app.db"
+    names = ("chat_app.db", "chat_app-v1-unencrypted.db", "chat_app-v1-unencrypted-2.db", "notes.db")
+    for name in names:
+        (tmp_path / name).write_bytes(b"x")
+    assert [p.name for p in storage.v1_backups(db)] == [
+        "chat_app-v1-unencrypted-2.db", "chat_app-v1-unencrypted.db"]
+    assert storage.delete_v1_backups(db) == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["chat_app.db", "notes.db"]
+    assert storage.v1_backups(db) == [] and storage.delete_v1_backups(db) == []
+    (tmp_path / "chat_app-v1-unencrypted.db").write_bytes(b"x")
+
+    def in_use(self, missing_ok=False):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(type(db), "unlink", in_use)
+    assert storage.delete_v1_backups(db) == ["Couldn't delete chat_app-v1-unencrypted.db: in use"]

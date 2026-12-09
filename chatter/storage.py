@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from chatter.address import format_key
+from chatter.auth import IDLE_KEY
 from chatter.config import TIME_FORMAT
 from chatter.rows import RowCipher
 from chatter.vault import DB_KEY_SETTING, Vault
@@ -201,6 +202,23 @@ def set_aside_v1(db_path: Path) -> Path | None:
         n += 1
     db_path.rename(target)
     return target
+
+
+def v1_backups(db_path: Path) -> list[Path]:
+    """The unencrypted v1 databases set_aside_v1 left next to the database, sorted."""
+    return sorted(Path(db_path).parent.glob("chat_app-v1-unencrypted*.db"))
+
+
+def delete_v1_backups(db_path: Path) -> list[str]:
+    """Delete the v1 backups next to the database (Erase everything); one description per
+    file that could not be deleted."""
+    problems = []
+    for path in v1_backups(db_path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            problems.append(f"Couldn't delete {path.name}: {e}")
+    return problems
 
 
 class ChatStore:
@@ -682,6 +700,31 @@ class ChatStore:
             for table in LEGACY_TABLES:  # their addresses and times are who/when data too
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
         self.vault = None  # also drops the cached contacts and messages
+        self._scrub()
+
+    def erase_everything(self, new_vault: Vault, wrapped: str) -> None:
+        """Erase everything (unlocked): drop contacts, messages, seen ids, any 2.5 tables and
+        every setting but the wrapped key and the idle-lock minutes, and store `wrapped` (the
+        fresh `new_vault`'s key) in place of the old one, so the old key is gone.
+
+        If the deletes fail nothing changes and the error is raised. Once they are committed
+        the store uses `new_vault`, and a failure to scrub the file afterwards raises
+        ResetScrubError."""
+        with self._connect() as conn:
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.execute(f"DELETE FROM {_MESSAGES}")  # opens the transaction the rest joins
+            conn.execute(f"DELETE FROM {_SEEN}")
+            conn.execute(f"DELETE FROM {_CONTACTS}")
+            for table in LEGACY_TABLES:
+                conn.execute(f"DROP TABLE IF EXISTS {table}")
+            conn.execute("DELETE FROM settings WHERE key NOT IN (?, ?)", (DB_KEY_SETTING, IDLE_KEY))
+            conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (DB_KEY_SETTING, wrapped))
+        self.vault = new_vault  # also drops the cached contacts and messages
+        self._scrub()
+
+    def _scrub(self) -> None:
+        """VACUUM after a reset or an erase; ResetScrubError when it fails."""
         try:
             self._vacuum()
         except Exception as e:  # e.g. a full disk: VACUUM needs room for a copy

@@ -221,6 +221,36 @@ def test_refresh_from_many_threads_looks_up_once():
     assert r.cached("carl.example.net") == {"1.1.1.1"}
 
 
+def test_forget_drops_every_answer():
+    clock = FakeClock()
+    lookup = FakeLookup({"carl.example.net": {"1.1.1.1"}})
+    r = Resolver(lookup=lookup, clock=clock)
+    r.refresh(["carl.example.net"])
+    r.remember("other.example", {"2.2.2.2"})
+    r.forget()
+    assert r.cached("carl.example.net") == frozenset() and r.cached("other.example") == frozenset()
+    assert r.is_stale("carl.example.net")
+    r.refresh(["carl.example.net"])  # looked up afresh
+    assert r.cached("carl.example.net") == {"1.1.1.1"} and len(lookup.calls) == 2
+
+
+def test_lookup_in_flight_when_forgotten_is_dropped():
+    release = threading.Event()
+
+    def lookup(host):
+        release.wait(10)
+        return frozenset({"3.3.3.3"})
+
+    r = Resolver(lookup=lookup, timeout=0.1, clock=FakeClock())
+    r.refresh(["late.example"])  # abandoned after the timeout
+    r.forget()
+    release.set()
+    for thread in threading.enumerate():
+        if thread.name == "resolve late.example":
+            thread.join(5)
+    assert r.cached("late.example") == frozenset() and r.is_stale("late.example")
+
+
 def test_lookup_host_normalizes(monkeypatch):
     def fake_getaddrinfo(host, port, *args, **kwargs):
         assert host == "carl.example.net" and port is None
