@@ -50,7 +50,7 @@
 - Modify: `chatter/storage.py`, `tests/test_storage.py`
 
 **Interfaces:**
-- Produces: `ChatStore.search_messages(needle: str, peer: str | None = None, limit: int = LOG_SEARCH_LIMIT) -> tuple[list[Message], int]` — the newest `limit` messages (returned oldest first) of the view (`peer=None` = all) whose decrypted text contains `needle` (casefold), and the total number of matches; `needle` stripped, empty → `([], 0)`. `ChatStore.view_version(peer: str | None) -> tuple[int, int]` — `(max id, row count)` for the view, cheap (no decryption), for the app's cache.
+- Produces: `ChatStore.search_messages(needle: str, peer: str | None = None, limit: int = LOG_SEARCH_LIMIT) -> tuple[list[Message], int]` — the newest `limit` messages (returned oldest first) of the view (`peer=None` = all) whose decrypted text contains `needle` (casefold), and the total number of matches; `needle` stripped, empty → `([], 0)`. `ChatStore.view_version(peer: str | None) -> tuple[int, int, int]` — `(max id, row count, undecrypted count)` for the view, cheap (no decryption), for the app's cache (changed by ruling during Task 2: catches an undecrypted row becoming readable).
 
 - [ ] **Step 1: Write failing tests:** `test_search_finds_older_than_newest_100` (**Review Focus 2**): 150 messages, the word only in message #3 → found, total 1; `test_search_case_insensitive_and_per_peer`; `test_search_limit_keeps_newest_and_counts_all` (600 matches → 500 returned, newest, oldest-first order, total 600); `test_search_skips_undecrypted`; `test_view_version_changes_on_insert_and_delete`.
 - [ ] **Step 2: Run** `.venv/Scripts/python.exe -m pytest tests/test_storage.py -q` → FAIL.
