@@ -12,6 +12,8 @@ APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
 
 DEFAULT_PORT = 6443
 
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # message times (messaging.now())
+
 WHITE = "#FFFFFF"
 HINT_FONT = ("Helvetica", 8)
 

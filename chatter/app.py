@@ -11,8 +11,10 @@ import ttkbootstrap as tb
 
 from chatter.add_connection_dialog import AddConnectionDialog
 from chatter.address import format_key
+from chatter.auto_delete import AutoDelete, removed_notice
+from chatter.auto_delete_dialog import AutoDeleteDialog, ContactAutoDeleteDialog
 from chatter.colors import readable_on
-from chatter.config import APP_TITLE, DEFAULT_PORT
+from chatter.config import APP_TITLE, DEFAULT_PORT, TIME_FORMAT
 from chatter.connect_help import ConnectHelpDialog, local_ips
 from chatter.connection_list import ICON_GAP, SEARCH_DELAY_MS, SEARCH_GAP, ConnectionList
 from chatter.connections import Connections
@@ -50,7 +52,6 @@ DRAIN_MS = 100
 POLL_MS = 1000
 FLASH_MS = 2000  # unencrypted rows and the badge: 2 s on, 2 s off
 SEEN_DAYS = 30  # message ids are remembered this long (older messages are dropped anyway)
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"  # messaging.now()
 MAX_SEEN_AT = "9999-12-31 23:59:59"  # a sender ts too far ahead to format: never pruned
 SEND_JOIN_SECONDS = 5.0  # network.send_message's own timeout
 HEADING_FONT = ("Helvetica", 12, "bold")
@@ -85,6 +86,8 @@ class ChatApp:
         # Started at the first unlock (see _on_unlock); notices go to the log.
         self.server_control = ServerControl(self.server, self.prefs,
                                             lambda text: self.log_view.append_notice(text))
+        # Started at the first unlock too, and keeps running behind the lock screen.
+        self.auto_delete = AutoDelete(root, store, self._on_auto_deleted)
         self.target: str | None = None  # the connection key that Send goes to
         self._loaded = False  # connections and messages are read after the first unlock
         self._flash_on = False
@@ -176,7 +179,8 @@ class ChatApp:
         self.connection_list = ConnectionList(frame, self.select_log_filter, self.set_connection_color,
                                               on_rename=self.rename_connection,
                                               on_delete=self.delete_connection,
-                                              on_set_password=self.set_connection_password)
+                                              on_set_password=self.set_connection_password,
+                                              on_auto_delete=self.open_contact_auto_delete)
         self.connection_list.grid(in_=pane, row=1, column=0, padx=(10, PANE_GAP), sticky="nsew")
         pane.grid_rowconfigure(1, weight=1)
         pane.grid_columnconfigure(0, weight=1)
@@ -305,8 +309,8 @@ class ChatApp:
             menubar, theme=self.prefs.theme, log_font_size=self.prefs.log_font_size,
             list_font_size=self.prefs.list_font_size, on_add_connection=self.open_add_connection,
             on_server=self.open_server_dialog, on_lock_settings=self.open_lock_settings,
-            on_theme=self.set_theme, on_log_font_size=self.set_log_font_size,
-            on_list_font_size=self.set_list_font_size)
+            on_auto_delete=self.open_auto_delete, on_theme=self.set_theme,
+            on_log_font_size=self.set_log_font_size, on_list_font_size=self.set_list_font_size)
         return self.settings_menu
 
     def _bind_keys(self) -> None:
@@ -391,6 +395,58 @@ class ChatApp:
             return
         if password:
             self.retry_undecrypted(key)
+
+    # Auto-delete: the dialogs do nothing while locked; saving runs auto-delete at once.
+    def open_contact_auto_delete(self, key: str) -> ContactAutoDeleteDialog | None:
+        """Open Auto-delete for the contact `key` (one at a time; locking closes it)."""
+        if self.lock.is_locked:
+            return None
+        contact = next((c for c in self.store.connections() if c.key == key), None)
+        if contact is None:  # deleted meanwhile
+            return None
+        current = self.dialogs.get("contact_auto_delete")
+        if current is not None and current.winfo_exists() and current.conn_key != key:
+            current.destroy()  # Auto-delete for another contact replaces it
+
+        def make() -> ContactAutoDeleteDialog:
+            dialog = ContactAutoDeleteDialog(self.root, contact.name, contact.auto_delete_days,
+                                             lambda days: self._save_auto_delete({key: days}))
+            dialog.conn_key = key
+            return dialog
+
+        return self.dialogs.open("contact_auto_delete", make)
+
+    def open_auto_delete(self) -> AutoDeleteDialog | None:
+        """Open Settings → Auto-delete: every contact's rule and Unknown senders."""
+        if self.lock.is_locked:
+            return None
+        return self.dialogs.open("auto_delete", lambda: AutoDeleteDialog(
+            self.root, [(c.key, c.name, c.auto_delete_days) for c in self.store.connections()],
+            self.store.unknown_auto_delete_days(), self._save_auto_delete))
+
+    def _save_auto_delete(self, days_by_key: dict[str, int], unknown: int | None = None) -> None:
+        """Save the changed rules (and the Unknown senders one unless None), then run auto-delete."""
+        if self.lock.is_locked:
+            return
+        try:
+            for contact in self.store.connections():
+                days = days_by_key.get(contact.key)
+                if days is not None and days != contact.auto_delete_days:
+                    self.store.set_auto_delete(contact.ip, contact.port, days)
+            if unknown is not None:
+                self.store.set_unknown_auto_delete_days(unknown)
+        except sqlite3.Error as e:
+            messagebox.showerror("Database Error", f"Failed to save auto-delete: {e}")
+            return
+        self.auto_delete.run()
+
+    def _on_auto_deleted(self, removed: int) -> None:
+        """A run finished: show what it deleted, with one notice."""
+        if not removed or self.store.vault is None:
+            return
+        if not self.freeze.get():
+            self.refresh()
+        self.log_view.append_notice(removed_notice(removed))  # after the redraw, which would wipe it
 
     def _listen_port(self) -> int:
         return self.server_control.port or self.prefs.server_port or DEFAULT_PORT
@@ -617,12 +673,14 @@ class ChatApp:
             error = self.server_control.start()
             if error:
                 self.log_view.append_notice(error)
+        self.auto_delete.start()  # now (in steps, after this) and every hour, also while locked
 
     def _on_reset(self) -> None:
         """Forgotten lock password: the data is wiped, so drop everything decrypted
         that is still on screen or in memory; the next unlock loads afresh and
-        starts the server again."""
+        starts the server and auto-delete again."""
         self.server_control.stop()
+        self.auto_delete.stop()
         # Queued events have no vault to be saved in; sends from before the reset are
         # dropped, and the outcome of one still in flight is discarded when it arrives.
         self.events.forget_sends()
@@ -812,6 +870,7 @@ class ChatApp:
             if problem := self._save(payload):
                 print(problem, file=sys.stderr)
         try:
+            self.auto_delete.stop()
             self.dialogs.close_all()
             self.lock.stop()
             self.root.config(menu="")

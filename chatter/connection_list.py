@@ -43,22 +43,24 @@ class ConnectionList(ttk.Frame):
     below the rows, clears it. A connection hidden by the search stays selected.
     Row 0 is always "All Logs Combined" (the no-selection row, never filtered,
     no menu, no icon). Right-click selects a row and opens a menu: Rename…,
-    Set Password…, Color, Delete…. `on_select(key or None)` runs when the user
-    changes the selection, and `on_color(key, hex)`, `on_rename(key)`,
-    `on_set_password(key)`, `on_delete(key)` from the menu. `set_flash(on)`
+    Set Password…, Auto-delete…, Color, Delete…. `on_select(key or None)` runs when
+    the user changes the selection, and `on_color(key, hex)`, `on_rename(key)`,
+    `on_set_password(key)`, `on_auto_delete(key)`, `on_delete(key)` from the menu. `set_flash(on)`
     turns unencrypted rows' names and biohazards red (on) or back (off)."""
 
     def __init__(self, parent, on_select: Callable[[str | None], None],
                  on_color: Callable[[str, str], None],
                  on_rename: Callable[[str], None] | None = None,
                  on_delete: Callable[[str], None] | None = None,
-                 on_set_password: Callable[[str], None] | None = None):
+                 on_set_password: Callable[[str], None] | None = None,
+                 on_auto_delete: Callable[[str], None] | None = None):
         super().__init__(parent)
         self._on_select = on_select
         self._on_color = on_color
         self._on_rename = on_rename or (lambda key: None)
         self._on_delete = on_delete or (lambda key: None)
         self._on_set_password = on_set_password or (lambda key: None)
+        self._on_auto_delete = on_auto_delete or (lambda key: None)
         self._flash = False
         self._connections: list[Connection] = []
         self._visible: list[Connection] = []
@@ -258,12 +260,14 @@ class ConnectionList(ttk.Frame):
             self.menu.grab_release()
 
     def _build_menu(self, key: str) -> None:
-        """Rename…, Set Password…, a Color submenu of the palette as drawn on this theme, Delete…."""
+        """Rename…, Set Password…, Auto-delete…, a Color submenu of the palette as drawn on
+        this theme, Delete…."""
         self.menu.delete(0, "end")
         for child in self.menu.winfo_children():
             child.destroy()
         self.menu.add_command(label="Rename…", command=lambda: self._on_rename(key))
         self.menu.add_command(label="Set Password…", command=lambda: self._on_set_password(key))
+        self.menu.add_command(label="Auto-delete…", command=lambda: self._on_auto_delete(key))
         colors = tk.Menu(self.menu, tearoff=0, background=self.palette.bg)
         for name, hex_color in CONNECTION_COLORS.items():
             ink = self.palette.ink(hex_color)

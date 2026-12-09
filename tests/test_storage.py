@@ -1,3 +1,4 @@
+import datetime
 import sqlite3
 
 import pytest
@@ -6,7 +7,9 @@ from conftest import TEST_PW
 from chatter import config, storage
 from chatter.rows import RowCipher
 from chatter.storage import (
+    AUTO_DELETE_UNKNOWN_KEY,
     LOG_SEARCH_LIMIT,
+    MAX_AUTO_DELETE_DAYS,
     V1_NOTE_SETTING,
     ChatStore,
     Message,
@@ -363,8 +366,8 @@ def test_missing_blob_keys_read_as_defaults(store):
     raw(store, "UPDATE connections2 SET data = ?", rows.seal("connections2", row_id, fp,
                                                              {"ip": "1.2.3.4", "port": 6443}))
     [c] = store.connections()
-    assert (c.key, c.color, c.nickname, c.password, c.old_password, c.send_salt, c.password_unreadable) == (
-        "1.2.3.4:6443", "", "", "", "", b"", False)
+    assert (c.key, c.color, c.nickname, c.password, c.old_password, c.send_salt, c.password_unreadable,
+            c.auto_delete_days) == ("1.2.3.4:6443", "", "", "", "", b"", False, 0)
 
 
 def test_undecrypted_roundtrip_and_resolve(store):
@@ -725,3 +728,125 @@ def test_view_version_changes_on_resolve_and_delete(store):
     after = store.view_version(None)
     assert after[:2] == before[:2] and after != before
     assert [m.text for m in store.messages()] == ["now readable", "new"]
+
+
+# Auto-delete
+NOW = datetime.datetime(2026, 6, 1, 12, 0, 0)
+
+
+def ago(days):
+    return (NOW - datetime.timedelta(days=days)).strftime(config.TIME_FORMAT)
+
+
+def test_auto_delete_days_roundtrip_and_bad_values(store):
+    store.save_connection("10.0.0.1", 5000, "#FF7B72", "A")
+    assert store.connections()[0].auto_delete_days == 0  # Never by default
+    store.set_auto_delete("10.0.0.1", 5000, 7)
+    assert store.connections()[0].auto_delete_days == 7
+    store.save_connection("10.0.0.1", 5000, "#56D364")  # a recolor keeps it
+    store.set_password("10.0.0.1", 5000, "Good-Password-123")
+    assert store.connections()[0].auto_delete_days == 7
+    store.set_auto_delete("10.0.0.9", 5000, 3)  # no such contact: nothing happens
+    assert len(store.connections()) == 1
+    for bad in (-1, MAX_AUTO_DELETE_DAYS + 1):
+        with pytest.raises(ValueError):
+            store.set_auto_delete("10.0.0.1", 5000, bad)
+    for stored in ("x", -3, MAX_AUTO_DELETE_DAYS + 1, None, 2.5):
+        reseal_contact(store, "10.0.0.1:5000", auto_delete_days=stored)
+        assert store.connections()[0].auto_delete_days == 0
+    reseal_contact(store, "10.0.0.1:5000", auto_delete_days=MAX_AUTO_DELETE_DAYS)
+    assert store.connections()[0].auto_delete_days == MAX_AUTO_DELETE_DAYS
+
+
+def test_unknown_senders_setting(store):
+    assert store.unknown_auto_delete_days() == 0
+    store.set_unknown_auto_delete_days(30)
+    assert store.get_setting(AUTO_DELETE_UNKNOWN_KEY) == "30"
+    assert store.unknown_auto_delete_days() == 30
+    for bad in ("junk", "-1", str(MAX_AUTO_DELETE_DAYS + 1), ""):
+        store.set_setting(AUTO_DELETE_UNKNOWN_KEY, bad)
+        assert store.unknown_auto_delete_days() == 0
+    with pytest.raises(ValueError):
+        store.set_unknown_auto_delete_days(MAX_AUTO_DELETE_DAYS + 1)
+
+
+def test_delete_expired_rules(store):
+    store.save_connection("10.0.0.1", 5000, "#FF7B72", "A")
+    store.save_connection("10.0.0.2", 5000, "#79C0FF", "B")
+    store.save_connection("10.0.0.3", 5000, "#56D364", "C")
+    store.set_auto_delete("10.0.0.1", 5000, 7)
+    store.set_auto_delete("10.0.0.3", 5000, 365)
+    store.delete_connection("10.0.0.3", 5000)  # its messages now follow Unknown senders
+    store.set_unknown_auto_delete_days(30)
+    ids = {}
+    for name, ip, port, days in (("a10", "10.0.0.1", 5000, 10), ("a3", "10.0.0.1", 5000, 3),
+                                 ("b10", "10.0.0.2", 5000, 10), ("b3", "10.0.0.2", 5000, 3),
+                                 ("a_other_port10", "10.0.0.1", 6000, 10),  # first contact by address
+                                 ("unknown40", "10.9.9.9", 7000, 40), ("unknown10", "10.9.9.9", 7000, 10),
+                                 ("deleted40", "10.0.0.3", 5000, 40), ("b400", "10.0.0.2", 5000, 400)):
+        ids[name] = store.save_message(msg(ip, port, name, ago(days)))
+    ids["kept"] = store.save_message(Message(ago(10), "10.0.0.1", 5000, "kept", "in", keep=True))
+    ids["yesterday"] = store.save_message(msg("10.0.0.1", 5000, "yesterday", "yesterday"))
+    store.messages()  # cached rows must leave the cache when deleted
+    before = store.view_version(None)
+    assert store.delete_expired(NOW) == (None, 4)
+    assert sorted(m.text for m in store.messages()) == sorted(
+        ["a3", "b10", "b3", "unknown10", "b400", "kept", "yesterday"])
+    gone = ("a10", "a_other_port10", "unknown40", "deleted40")
+    assert not any(store._message_cache.get(ids[name]) for name in gone)
+    assert store.view_version(None) != before
+    after = store.view_version(None)
+    assert store.delete_expired(NOW) == (None, 0)
+    assert store.view_version(None) == after  # nothing deleted: the generation stays
+
+
+def test_delete_expired_skips_rows_that_wont_open(store):
+    store.set_unknown_auto_delete_days(1)
+    bad = store.save_message(msg("10.9.9.9", 1, "bad", ago(10)))
+    raw(store, "UPDATE messages2 SET data = 'r1:garbage' WHERE id = ?", bad)
+    store.vault = store.vault
+    assert store.delete_expired(NOW) == (None, 0)
+    assert raw(store, "SELECT id FROM messages2") == [(bad,)]
+
+
+def test_delete_expired_bounded_batches(store, monkeypatch):
+    store.set_unknown_auto_delete_days(1)
+    rows = store._cipher()
+    with store._connect() as conn:
+        for i in range(2500):
+            ChatStore._insert_message(conn, rows, msg("10.9.9.9", 1, f"old {i}", ago(10)))
+    looked_at = []
+    real_open = RowCipher.open
+
+    def spy(self, table, row_id, fp, blob):
+        if table == "messages2":
+            looked_at[-1].append(row_id)
+        return real_open(self, table, row_id, fp, blob)
+
+    monkeypatch.setattr(RowCipher, "open", spy)
+    results, after_id = [], 0
+    while after_id is not None:
+        looked_at.append([])
+        after_id, deleted = store.delete_expired(NOW, after_id, batch=1000)
+        results.append((after_id, deleted))
+    assert len(results) == 3
+    assert [deleted for _, deleted in results] == [1000, 1000, 500]
+    assert results[0][0] < results[1][0] and results[2][0] is None
+    assert [len(batch) for batch in looked_at] == [1000, 1000, 500]
+    assert max(looked_at[0]) == results[0][0] and min(looked_at[1]) > results[0][0]
+    assert raw(store, "SELECT COUNT(*) FROM messages2") == [(0,)]
+
+
+def test_delete_expired_scrubs_the_deleted_rows(store):
+    store.set_unknown_auto_delete_days(1)
+    mid = store.save_message(msg("10.9.9.9", 1, "old", ago(10)))
+    store.save_message(msg("10.9.9.9", 1, "new", ago(0)))
+    [(blob,)] = raw(store, "SELECT data FROM messages2 WHERE id = ?", mid)
+    assert store.delete_expired(NOW) == (None, 1)
+    assert blob.encode("ascii") not in store.db_path.read_bytes()  # secure_delete zeroed it
+
+
+def test_delete_expired_refused_while_locked(store):
+    store.vault = None
+    with pytest.raises(RuntimeError):
+        store.delete_expired(NOW)

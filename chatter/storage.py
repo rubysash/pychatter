@@ -1,5 +1,6 @@
 """All SQLite access for the chat app."""
 import base64
+import datetime
 import os
 import sqlite3
 from collections import OrderedDict
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from chatter.address import format_key
+from chatter.config import TIME_FORMAT
 from chatter.rows import RowCipher
 from chatter.vault import DB_KEY_SETTING, Vault
 
@@ -24,6 +26,7 @@ class Connection:
     old_password: str = ""
     send_salt: bytes = b""
     password_unreadable: bool = False
+    auto_delete_days: int = 0  # messages older than this many days are deleted; 0 = never
 
     @property
     def key(self) -> str:
@@ -61,6 +64,9 @@ V1_NOTE_SETTING = "v1_backup"
 UNREADABLE_TEXT = "[unreadable]"
 LOG_SEARCH_LIMIT = 500  # the most matches the log search shows
 MESSAGE_CACHE_SIZE = 5000  # decrypted messages kept by row id (the least recently used go first)
+MAX_AUTO_DELETE_DAYS = 3650
+AUTO_DELETE_UNKNOWN_KEY = "auto_delete_unknown_days"  # the Unknown senders rule (0 = never)
+AUTO_DELETE_BATCH = 1000  # message rows one delete_expired call looks at
 
 _CONTACTS = "connections2"
 _SEEN = "seen2"
@@ -98,7 +104,19 @@ def _contact_data(c: Connection) -> dict:
     return {"ip": c.ip, "port": c.port, "color": c.color, "nickname": c.nickname,
             "password": c.password, "old_password": c.old_password,
             "send_salt": base64.b64encode(c.send_salt).decode("ascii"),
-            "pw_unreadable": c.password_unreadable}
+            "pw_unreadable": c.password_unreadable, "auto_delete_days": c.auto_delete_days}
+
+
+def _valid_days(value: object) -> int:
+    """`value` when it is a whole number of days auto-delete accepts, else 0 (never)."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_AUTO_DELETE_DAYS:
+        return value
+    return 0
+
+
+def _check_days(days: int) -> None:
+    if _valid_days(days) != days:
+        raise ValueError(f"auto-delete days must be a whole number from 0 to {MAX_AUTO_DELETE_DAYS}")
 
 
 def _contact_from(data: dict) -> Connection | None:
@@ -111,7 +129,8 @@ def _contact_from(data: dict) -> Connection | None:
         return None
     return Connection(ip, port, data.get("color", ""), data.get("nickname", ""), data.get("password", ""),
                       data.get("old_password", ""), salt,
-                      password_unreadable=bool(data.get("pw_unreadable", False)))
+                      password_unreadable=bool(data.get("pw_unreadable", False)),
+                      auto_delete_days=_valid_days(data.get("auto_delete_days", 0)))
 
 
 class _Opened(NamedTuple):
@@ -341,6 +360,14 @@ class ChatStore:
             if opened is not None:
                 yield opened
 
+    def _peek_message(self, rows: RowCipher, row_id: int, fp: str, blob: str | None) -> _Opened | None:
+        """Like _open_message, but a row that is not cached stays out of the cache: a pass over
+        the whole table must not push out the rows the log shows."""
+        if row_id in self._message_cache:
+            return self._message_cache[row_id]
+        data = rows.open(_MESSAGES, row_id, fp, blob)
+        return _message_from(row_id, data) if data is not None else None
+
     @staticmethod
     def _insert_message(conn: sqlite3.Connection, rows: RowCipher, msg: Message,
                         readable: bool = True) -> int:
@@ -409,6 +436,12 @@ class ChatStore:
 
     def forget_old_password(self, ip: str, port: int) -> None:
         self._update_contact(ip, port, lambda c: replace(c, old_password=""))
+
+    def set_auto_delete(self, ip: str, port: int, days: int) -> None:
+        """Delete this contact's messages older than `days` days (0 = never); ValueError
+        outside 0..MAX_AUTO_DELETE_DAYS."""
+        _check_days(days)
+        self._update_contact(ip, port, lambda c: replace(c, auto_delete_days=days))
 
     def delete_connection(self, ip: str, port: int) -> None:
         with self._contact_write() as (conn, rows):
@@ -547,6 +580,60 @@ class ChatStore:
             changed.extend(row_id for (row_id,) in found)
             conn.execute(f"DELETE FROM {_MESSAGES} WHERE peer_fp = ?", (fp,))
         return len(changed)
+
+    # Auto-delete
+    def unknown_auto_delete_days(self) -> int:
+        """The Unknown senders rule: messages no contact owns go after this many days (0 = never)."""
+        text = self.get_setting(AUTO_DELETE_UNKNOWN_KEY, "") or ""
+        try:
+            return _valid_days(int(text))
+        except ValueError:
+            return 0
+
+    def set_unknown_auto_delete_days(self, days: int) -> None:
+        _check_days(days)
+        self.set_setting(AUTO_DELETE_UNKNOWN_KEY, str(days))
+
+    def delete_expired(self, now: datetime.datetime, after_id: int = 0,
+                       batch: int = AUTO_DELETE_BATCH) -> tuple[int | None, int]:
+        """Look at up to `batch` message rows after `after_id` (in id order) and delete those
+        older than their rule's days: the contact whose key is format_key(peer, port), else the
+        first contact (by id) with that address, else Unknown senders. Kept messages, rows whose
+        time doesn't parse and rows that won't open stay. Returns (the last id looked at, or
+        None when no rows are left, how many were deleted). Deleted rows are scrubbed."""
+        contacts = self._cached_contacts()
+        unknown = self.unknown_auto_delete_days()
+        by_key = {c.key: c.auto_delete_days for c in contacts}
+        by_address: dict[str, int] = {}
+        for c in contacts:
+            by_address.setdefault(c.ip, c.auto_delete_days)
+        with self._message_write() as (conn, rows, changed):
+            found = conn.execute(
+                f"SELECT id, peer_fp, data FROM {_MESSAGES} WHERE id > ? ORDER BY id LIMIT ?",
+                (after_id, batch)).fetchall()
+            expired = []
+            for row_id, fp, blob in found:
+                opened = self._peek_message(rows, row_id, fp, blob)
+                if opened is None or opened.message.keep:
+                    continue
+                m = opened.message
+                days = by_key.get(format_key(m.peer, m.port))
+                if days is None:
+                    days = by_address.get(m.peer, unknown)
+                if not days:
+                    continue
+                try:
+                    sent = datetime.datetime.strptime(m.timestamp, TIME_FORMAT)
+                except ValueError:
+                    continue
+                if sent < now - datetime.timedelta(days=days):
+                    expired.append(row_id)
+            if expired:
+                conn.execute("PRAGMA secure_delete = ON")  # before the DELETE opens the transaction
+                conn.executemany(f"DELETE FROM {_MESSAGES} WHERE id = ?", [(i,) for i in expired])
+                changed.extend(expired)
+        last = found[-1][0] if len(found) == batch else None
+        return last, len(expired)
 
     # Seen ids (replay protection)
     def is_seen(self, msg_id: str) -> bool:

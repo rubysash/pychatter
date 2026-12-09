@@ -1,3 +1,4 @@
+import datetime
 import os
 import secrets
 import socket
@@ -1651,3 +1652,98 @@ def test_search_boxes_have_tooltips(app, tk_root, monkeypatch):
         entry.event_generate("<Leave>")
     assert len(hidden) == 4
     assert lst.search_entry.bind("<Escape>") and app.log_search_entry.bind("<Escape>")  # still bound
+
+
+# Auto-delete
+def days_ago(days):
+    return (datetime.datetime.now() - datetime.timedelta(days=days)).strftime(app_module.TIME_FORMAT)
+
+
+def hourly_jobs(root):
+    return sum("_hourly" in s for s in pending_after_scripts(root))
+
+
+def idle_auto_delete(app, tk_root):
+    """Let the run started at unlock finish (it deletes nothing)."""
+    assert pump(tk_root, lambda: not app.auto_delete.running)
+
+
+def test_first_unlock_starts_auto_delete(tk_root, store, dialogs, hosts):
+    store.vault = None  # as at startup
+    app = ChatApp(tk_root, store, StubSounds(), resolver=Resolver(lookup=hosts))
+    try:
+        app.lock.start()
+        assert hourly_jobs(tk_root) == 0 and not app.auto_delete.running
+        assert app.lock.try_unlock(TEST_PW)
+        assert hourly_jobs(tk_root) == 1 and app.auto_delete.running
+        app.lock.lock()
+        assert app.lock.try_unlock(TEST_PW)
+        assert hourly_jobs(tk_root) == 1  # later unlocks find it running
+    finally:
+        _close(app, tk_root)
+    assert hourly_jobs(tk_root) == 0  # close stops it
+
+
+def test_reset_stops_auto_delete(app, tk_root):
+    assert hourly_jobs(tk_root) == 1
+    app.lock.lock()
+    app.lock._ask_reset = lambda: True
+    assert app.lock.reset()
+    assert hourly_jobs(tk_root) == 0 and not app.auto_delete.running
+
+
+def test_auto_delete_menus_and_dialogs_need_unlock(app):
+    app.add_connection("10.0.0.1", "5000", "Ann")
+    assert "Auto-delete…" in menu_labels(app.settings_menu)
+    app.lock.lock()
+    assert app.open_auto_delete() is None
+    assert app.open_contact_auto_delete("10.0.0.1:5000") is None
+    assert app.dialogs.get("auto_delete") is None and app.dialogs.get("contact_auto_delete") is None
+
+
+def test_contact_auto_delete_saves_and_runs(app, tk_root):
+    app.add_connection("10.0.0.1", "5000", "Ann")
+    app.store.save_message(Message(days_ago(10), "10.0.0.1", 5000, "old news", "in"))
+    app.store.save_message(Message(days_ago(1), "10.0.0.1", 5000, "fresh", "in"))
+    idle_auto_delete(app, tk_root)
+    app.refresh()
+    assert "old news" in log_text(app)
+    dialog = app.open_contact_auto_delete("10.0.0.1:5000")
+    dialog.withdraw()
+    assert dialog.days_spinbox.get() == "0"
+    assert app.open_contact_auto_delete("10.0.0.1:5000") is dialog  # one at a time
+    dialog.days_spinbox.set("7")
+    assert dialog.save()
+    assert app.store.connections()[0].auto_delete_days == 7
+    assert pump(tk_root, lambda: "Auto-delete removed 1 old message" in log_text(app))
+    assert "old news" not in log_text(app) and "fresh" in log_text(app)
+
+
+def test_auto_delete_settings_dialog(app, tk_root):
+    app.add_connection("10.0.0.1", "5000", "Ann")
+    app.add_connection("10.0.0.2", "5000")
+    app.store.set_auto_delete("10.0.0.1", 5000, 7)
+    app.store.save_message(Message(days_ago(40), "10.9.9.9", 1, "stranger", "in"))
+    app.store.save_message(Message(days_ago(40), "10.9.9.9", 1, "stranger again", "in"))
+    idle_auto_delete(app, tk_root)
+    app.settings_menu.invoke("Auto-delete…")
+    dialog = app.dialogs.get("auto_delete")
+    dialog.withdraw()
+    assert list(dialog.spinboxes) == ["10.0.0.1:5000", "10.0.0.2:5000"]
+    assert [s.get() for s in dialog.spinboxes.values()] == ["7", "0"]
+    assert dialog.unknown_spinbox.get() == "0"
+    dialog.spinboxes["10.0.0.2:5000"].set("90")
+    dialog.unknown_spinbox.set("30")
+    assert dialog.save()
+    assert [c.auto_delete_days for c in app.store.connections()] == [7, 90]
+    assert app.store.unknown_auto_delete_days() == 30
+    assert pump(tk_root, lambda: "Auto-delete removed 2 old messages" in log_text(app))
+    assert "stranger" not in log_text(app)
+
+
+def test_auto_delete_notice_only_when_something_went(app):
+    app._on_auto_deleted(0)
+    assert "Auto-delete" not in log_text(app)
+    app.freeze.set(True)
+    app._on_auto_deleted(12)
+    assert "Auto-delete removed 12 old messages" in log_text(app)

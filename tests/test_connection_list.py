@@ -14,13 +14,15 @@ A = Connection("10.0.0.1", 5000, CORAL, "A", password="x")
 B = Connection("10.0.0.2", 5000, SKY, "B")
 
 
-def _make(root, selected=None, colored=None, renamed=None, deleted=None, set_password=None, conns=CONNS):
+def _make(root, selected=None, colored=None, renamed=None, deleted=None, set_password=None, conns=CONNS,
+          auto_delete=None):
     root.deiconify()
     cl = ConnectionList(root, (selected if selected is not None else []).append,
                         lambda key, color: (colored if colored is not None else []).append((key, color)),
                         on_rename=(renamed if renamed is not None else []).append,
                         on_delete=(deleted if deleted is not None else []).append,
-                        on_set_password=(set_password if set_password is not None else []).append)
+                        on_set_password=(set_password if set_password is not None else []).append,
+                        on_auto_delete=(auto_delete if auto_delete is not None else []).append)
     cl.pack(fill="both", expand=True)
     cl.set_connections(conns)
     root.update()
@@ -171,12 +173,12 @@ def test_right_click_menu_rename_color_delete(tk_root):
     assert cl.selected() == "10.0.0.2:5000"
     assert selected == ["10.0.0.2:5000"]  # once, not again from the selection event
     assert cl.tree.selection() == ("10.0.0.2:5000",)
-    labels = [cl.menu.entrycget(i, "label") for i in (0, 1, 2, 4)]
-    assert labels == ["Rename…", "Set Password…", "Color", "Delete Connection…"]
+    labels = [cl.menu.entrycget(i, "label") for i in (0, 1, 2, 3, 5)]
+    assert labels == ["Rename…", "Set Password…", "Auto-delete…", "Color", "Delete Connection…"]
     cl.menu.invoke(0)
-    colors = tk_root.nametowidget(cl.menu.entrycget(2, "menu"))
+    colors = tk_root.nametowidget(cl.menu.entrycget(3, "menu"))
     colors.invoke(0)
-    cl.menu.invoke(4)
+    cl.menu.invoke(5)
     assert renamed == ["10.0.0.2:5000"]
     assert colored == [("10.0.0.2:5000", CORAL)]
     assert deleted == ["10.0.0.2:5000"]
@@ -229,6 +231,15 @@ def test_menu_has_set_password(tk_root):
     _right_click(cl, tk_root, "10.0.0.3:5000")
     cl.menu.invoke(1)
     assert set_password == ["10.0.0.3:5000"]
+
+
+def test_menu_has_auto_delete(tk_root):
+    auto_delete = []
+    cl = _make(tk_root, auto_delete=auto_delete)
+    _right_click(cl, tk_root, "10.0.0.2:5000")
+    assert cl.menu.entrycget(2, "label") == "Auto-delete…"
+    cl.menu.invoke(2)
+    assert auto_delete == ["10.0.0.2:5000"]
 
 
 def test_flash_turns_unencrypted_rows_red(tk_root):
