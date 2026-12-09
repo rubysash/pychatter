@@ -6,8 +6,9 @@ Python Chat Client so everything not going through big data collection server.
 *Sample conversation, made-up names and addresses. Each connection shows its nickname in its own color,
 after a green lock (encrypted) or a biohazard sign; your own messages are bold and start with →. One
 connection has no password yet, so its row flashes red and the badge next to Lock reads "Some chats NOT
-encrypted". "Server on :6443" shows your server is listening. Hovering a name in the log shows when the
-message was sent and from which IP.*
+encrypted". "Server on :6443" shows your server is listening. The log is searched for "potato": the
+heading counts the matches and they are highlighted; the ★ marks a message kept from auto-delete. Hovering
+a name in the log shows when the message was sent and from which IP.*
 
 ## Working now
 
@@ -40,7 +41,10 @@ message was sent and from which IP.*
    while the other person is offline. Encrypted end to end; the relay only sees scrambled data. Comes
    with a diagram and setup instructions. Files can then also go through the relay.
 4. Small fixes: the header can lose a few pixels at 200% display scaling and the minimum window width;
-   Lock Settings… and the Help dialogs still open from the lock screen.
+   Lock Settings… and the Help dialogs still open from the lock screen; an auto-delete rule saved while a
+   run is going waits for the next hourly run for the messages that run already passed; **Settings >
+   Auto-delete…** doesn't scroll, so a long contact list can push Save off-screen (Enter still saves);
+   `tools/db_manager.py` still reads the 2.5 tables.
 
 ## etc
 
@@ -202,6 +206,8 @@ fill every line at once. Auto-delete runs when you first unlock, right after you
 hour while the app runs (also behind the lock screen); the log says how many messages it removed. A
 message's age is counted from its time, and it follows the rule of the contact the log names it after.
 
+![Settings > Auto-delete dialog](docs/images/auto-delete-dialog.png)
+
 **Keep.** Right-click a message in the log and choose **Keep (never auto-delete)**; it shows a ★ before
 the name and auto-delete leaves it alone. Delete Logs and Erase everything still remove kept messages, and
 Delete Logs' question says how many kept messages it will delete.
@@ -217,6 +223,11 @@ A fragment of that key could survive the same way, locked by your current passwo
 in the same step means the password you use from then on can't open it. The server restarts on the
 default port, 6443, and the log says "Everything was erased." The theme, font sizes and divider keep their
 look until you restart PyChatter, which then starts with the defaults.
+
+![Settings > Erase everything dialog](docs/images/erase-dialog.png)
+
+**Deleting scrubs.** Delete Logs, Delete Connection, auto-delete, Forgot password? and Erase everything
+overwrite what they remove inside `chat_app.db`, so deleted rows don't linger in the file's free space.
 
 **Hostname lookups.** When PyChatter looks up a contact's hostname it uses Windows' normal DNS, so whoever
 runs your DNS (usually your ISP or router) can see the names you look up. To encrypt those lookups, turn on
@@ -253,6 +264,8 @@ then connect to. Relay mode (planned) will hide who you talk to from your own ne
   password stays, optionally changed in the same step.
 - **Forgot password?** now removes your contacts too (their addresses are encrypted under the forgotten
   password); your settings still stay.
+- **Delete Logs** and **Delete Connection** now scrub what they delete from the file, like auto-delete,
+  reset and Erase do.
 
 ## Changes in 2.5.0
 
