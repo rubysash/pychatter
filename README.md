@@ -22,7 +22,10 @@ message was sent and from which IP.*
 - A contact's address can be an IPv4 address, an IPv6 address or a hostname (e.g. a dynamic-DNS name that
   follows a changing home IP). The server listens on IPv4 and IPv6, and messages are filed under the
   contact even when a hostname's IP changes.
-- Themes, font sizes, search, rename, colors, and the Help dialogs (How to Connect, Windows Firewall).
+- Search the chat log: the box above the log finds every message in the current view's whole history
+  that contains a word, and highlights it.
+- Themes, font sizes, connection search, rename, colors, and the Help dialogs (How to Connect, Windows
+  Firewall).
 - Checked by the automated test suite and on Windows 11.
 
 ## What's next
@@ -122,8 +125,15 @@ destroys the history without revealing it.
 - The Connections list, the "Logs for:" heading and the log show the nickname instead of the address (no
   nickname: the list shows `host:port` or `[ipv6]:port`, the log the address). Hover a name in the log for
   the timestamp and the IP the message came from.
-- **Search** box above the list: start typing (e.g. `77`) and after a second only the connections whose
-  name contains it are left (`77something`, `1977Mustang`). Case doesn't matter; Escape clears it.
+- **Search** box above the list (the magnifying glass): start typing (e.g. `77`) and after a second only
+  the connections whose name contains it are left (`77something`, `1977Mustang`). Case doesn't matter;
+  Escape clears it.
+- **Search the log** with the box above the chat log, on the same line as the list's search box: after a
+  second the log shows only the messages whose text contains what you typed, over the current view's whole
+  history (all messages, or the connection picked in the list), newest 500 matches, with every occurrence
+  highlighted. The heading says how many there are (`Logs for: All Messages · 2 matches`). Case doesn't
+  matter; names, times and IPs aren't searched. Picking another connection searches its log instead; new
+  messages that match appear as they arrive. Escape, or an empty box, shows the normal log again.
 - The first row, **All Logs Combined**, shows every connection's messages together.
 - **Width:** drag the divider between the Connections list and the chat to make the list wider or
   narrower. The width is remembered; until you move it, the list starts wide enough for its font size. The
@@ -185,6 +195,17 @@ anyone who sees the lookup what it is. Use something neutral.
 password). But anyone watching the network (your ISP, the owner of the network you're on) can see that your
 IP is talking to theirs, when, and roughly how much. Encrypted DNS hides the name you looked up, not who you
 then connect to. Relay mode (planned) will hide who you talk to from your own network.
+
+## Changes in 2.5.0
+
+- **Search the chat log.** A search box above the log, level with the Connections search box, finds the
+  messages that contain a word across the current view's whole history (newest 500 matches), highlights
+  every occurrence and shows the number of matches in the "Logs for:" heading. It works like the
+  Connections search: it filters after a one-second pause and Escape clears it. Message text is encrypted
+  on disk, so the search decrypts the view's history in memory; nothing is indexed or written to disk.
+- Both search boxes show a magnifying glass instead of the word "Search:", and hovering one says what it
+  searches.
+- A **Forgot password?** reset also empties the log search box.
 
 ## Changes in 2.4.0
 
