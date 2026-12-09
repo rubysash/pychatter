@@ -384,3 +384,11 @@ def test_search_highlights_file_name(view):
     view.show([fmsg(1, name="holiday.png", size=500)], {}, highlight="HOLI")
     start = view.text.tag_ranges("match")[0]
     assert view.text.get(start, view.text.tag_ranges("match")[1]) == "holi"
+
+
+def test_search_highlights_the_end_of_a_file_name(view):
+    """Tk may count the 📎 before the name as two characters: the name's range comes from Tk."""
+    view.show([fmsg(1, name="holiday.png", size=500)], {}, highlight="png")
+    assert match_texts(view) == ["png"]
+    view.show([fmsg(1, name="holiday.png", size=500)], {}, highlight="y.png · 500")
+    assert match_texts(view) == []  # only the name is searched, never the size

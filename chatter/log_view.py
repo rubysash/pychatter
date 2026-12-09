@@ -184,15 +184,21 @@ class LogView(ttk.Frame):
         """The rest of a file message's line, after "name: ": its description with clickable
         actions, then the thumbnail on a line of its own."""
         assert m.file is not None
+        clip_and_name = _CLIP + m.file.name
         for i, (text, action) in enumerate(describe(m, contact, live)):
-            start = self.text.index("end-1c")
-            if action is None:
-                self.text.insert("end", text, (ink, msg_tag))
+            tags = (ink, msg_tag) if action is None else (ink, msg_tag, FILE_ACTION_TAG, f"fa:{action}")
+            if i == 0 and text.startswith(clip_and_name):  # "📎 name · size": only the name is searched
+                # Inserted in parts so Tk gives the name's indices: Tk 8.6 may count the astral 📎
+                # as two characters where Python counts one.
+                self.text.insert("end", _CLIP, tags)
+                name_start = self.text.index("end-1c")
+                self.text.insert("end", m.file.name, tags)
+                name_end = self.text.index("end-1c")
+                self.text.insert("end", text[len(clip_and_name):], tags)
+                if highlight:
+                    self._tag_matches(highlight, name_start, name_end)
             else:
-                self.text.insert("end", text, (ink, msg_tag, FILE_ACTION_TAG, f"fa:{action}"))
-            if i == 0 and highlight:  # "📎 name · size": only the name is searched
-                name_start = f"{start}+{len(_CLIP)}c"
-                self._tag_matches(highlight, name_start, f"{name_start}+{len(m.file.name)}c")
+                self.text.insert("end", text, tags)
         photo = self._thumbnail(m) if show_thumbnail(m) else None
         if photo is not None:
             self.text.insert("end", "\n" + _THUMB_INDENT, (msg_tag,))
@@ -226,6 +232,8 @@ class LogView(ttk.Frame):
         index = self.text.search(needle, start, stopindex=end, nocase=True, count=self._match_length)
         while index:
             after = f"{index}+{self._match_length.get()}c"
+            if self.text.compare(after, ">", end):  # Tk lets a match run past stopindex; later ones would too
+                break
             self.text.tag_add(MATCH_TAG, index, after)
             index = self.text.search(needle, after, stopindex=end, nocase=True, count=self._match_length)
 
