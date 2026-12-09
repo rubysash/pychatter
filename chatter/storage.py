@@ -320,23 +320,30 @@ class ChatStore:
             cur = conn.execute(
                 f"SELECT {_MSG_COLS} FROM messages {where} ORDER BY timestamp DESC, id DESC", args)
             for row in cur:
-                if row[5] == "undecrypted":
+                id_, ts, ip, port, text, status, direction, _payload, row_peer = row
+                if status == "undecrypted" or not text:
                     continue
-                m = self._to_message(row)
-                if needle in m.text.casefold():
-                    total += 1
-                    if len(found) < limit:
-                        found.append(m)
+                port = int(port)
+                shown = self._dec_text(text, _msg_aad("message", ts, ip, port, direction))
+                if shown is None or needle not in shown.casefold():
+                    continue  # unreadable text never matches (not even the placeholder)
+                total += 1
+                if len(found) < limit:
+                    found.append(Message(ts, ip, port, shown, direction, status or "success", id_,
+                                         None, row_peer or ip))
         found.reverse()
         return found, total
 
-    def view_version(self, peer: str | None) -> tuple[int, int]:
-        """(newest id, row count) of the view; changes whenever a row is added or deleted."""
+    def view_version(self, peer: str | None) -> tuple[int, int, int]:
+        """(newest id, row count, undecrypted count) of the view; changes whenever a row is added,
+        deleted or resolved (an undecrypted row becoming readable)."""
         where, args = ("WHERE peer = ?", (peer,)) if peer is not None else ("", ())
         with self._connect() as conn:
-            top, count = conn.execute(
-                f"SELECT COALESCE(MAX(id), 0), COUNT(*) FROM messages {where}", args).fetchone()
-        return int(top), int(count)
+            top, count, undec = conn.execute(
+                "SELECT COALESCE(MAX(id), 0), COUNT(*), "
+                f"COALESCE(SUM(delivery_status = 'undecrypted'), 0) FROM messages {where}",
+                args).fetchone()
+        return int(top), int(count), int(undec)
 
     def undecrypted_messages(self, peers: list[str]) -> list[Message]:
         """Undecrypted messages whose peer is any of `peers`."""

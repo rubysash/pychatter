@@ -432,8 +432,31 @@ def test_view_version_changes_on_insert_and_delete(store):
     a = store.save_message(msg("1.1.1.1", 1, "a", "2026-01-01 00:00:01"))
     store.save_message(msg("2.2.2.2", 1, "b", "2026-01-01 00:00:02"))
     both, one = store.view_version(None), store.view_version("1.1.1.1")
-    assert empty != both and one != both and one == (a, 1)
+    assert empty != both and one != both and one == (a, 1, 0)
     store.save_message(msg("2.2.2.2", 1, "c", "2026-01-01 00:00:03"))
     assert store.view_version("1.1.1.1") == one and store.view_version(None) != both
     store.delete_messages_for_peer("1.1.1.1")
-    assert store.view_version("1.1.1.1") == (0, 0)
+    assert store.view_version("1.1.1.1") == (0, 0, 0)
+
+
+def test_search_never_matches_unreadable_rows(store):
+    store.save_message(msg("1.1.1.1", 1, "first secret", "2026-01-01 00:00:01"))
+    store.save_message(msg("1.1.1.1", 1, "second visible", "2026-01-01 00:00:02"))
+    [(blob,)] = raw(store, "SELECT message FROM messages WHERE timestamp = '2026-01-01 00:00:01'")
+    raw(store, "UPDATE messages SET message = ? WHERE timestamp = '2026-01-01 00:00:02'", blob)
+    assert [m.text for m in store.messages()][1] == "[unreadable]"
+    assert store.search_messages("unreadable") == ([], 0)
+    assert store.search_messages("readable") == ([], 0)
+    assert store.search_messages("visible") == ([], 0)
+    found, total = store.search_messages("secret")
+    assert [m.text for m in found] == ["first secret"] and total == 1
+    assert found[0].payload is None
+
+
+def test_view_version_changes_on_resolve(store):
+    mid = store.save_message(Message("2026-01-01 00:00:01", "9.9.9.9", 5, "", "in", "undecrypted",
+                                     payload=b"PCE2junk"))
+    before = store.view_version(None)
+    assert before == (mid, 1, 1)
+    store.resolve_message(mid, "now readable", 6000, "9.9.9.9")
+    assert store.view_version(None) == (mid, 1, 0) != before
