@@ -10,6 +10,7 @@ from chatter.address import normalize_address
 ACCEPT_POLL_SECONDS = 0.5
 READ_TIMEOUT_SECONDS = 10.0
 JOIN_TIMEOUT_SECONDS = 2.0
+FILE_PREFIX = b"PCF1"  # first bytes of a file connection (same value as transfer.FILE_MAGIC)
 _ADDR_IN_USE = {errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE), 10048}
 
 
@@ -31,8 +32,10 @@ def send_message(host: str, port: int, data: bytes, timeout: float = 5.0) -> str
 
 class ChatServer:
     def __init__(self, on_message: Callable[[str, int, bytes], None],
-                 on_error: Callable[[str], None]):
+                 on_error: Callable[[str], None],
+                 on_file: Callable[[socket.socket, str, int, bytes], None] | None = None):
         self._on_message = on_message
+        self._on_file = on_file
         self._on_error = on_error
         self._sock = None
         self._thread = None
@@ -130,7 +133,20 @@ class ChatServer:
             with conn:
                 conn.settimeout(READ_TIMEOUT_SECONDS)
                 chunks = []
-                while True:
+                head = b""
+                # The first 4 bytes decide: a file stream or an ordinary message.
+                while len(head) < len(FILE_PREFIX):
+                    chunk = conn.recv(len(FILE_PREFIX) - len(head))
+                    if not chunk:
+                        break
+                    head += chunk
+                if head:
+                    chunks.append(head)
+                if head == FILE_PREFIX and self._on_file is not None:
+                    # The handler sets its own timeout; the socket closes when it returns.
+                    self._on_file(conn, _normalized(addr[0]), addr[1], head)
+                    return
+                while len(head) == len(FILE_PREFIX):  # fewer bytes means EOF already hit
                     chunk = conn.recv(4096)
                     if not chunk:
                         break

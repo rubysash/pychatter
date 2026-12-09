@@ -261,3 +261,57 @@ def test_send_message_returns_peer_ip():
         assert send_message("localhost", port, b"x") in ("127.0.0.1", "::1")
     finally:
         s.stop()
+
+
+def test_file_connection_goes_to_on_file(inbox):
+    seen = queue.Queue()
+
+    def on_file(conn, ip, port, initial):
+        rest = b""
+        while len(rest) < 10:  # drain everything sent so closing doesn't reset the connection
+            rest += conn.recv(10 - len(rest))
+        seen.put((ip, initial, rest))
+        conn.sendall(b"ok")
+
+    s = ChatServer(lambda ip, port, data: inbox.put(data), lambda t: None, on_file)
+    try:
+        port = s.start(0)
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+            c.sendall(b"PCF1hello")
+            c.sendall(b"world")
+            assert c.recv(2) == b"ok"
+        ip, initial, rest = seen.get(timeout=5)
+        assert ip == "127.0.0.1"
+        assert initial == b"PCF1"
+        assert rest == b"helloworld"
+        assert inbox.empty()
+    finally:
+        s.stop()
+
+
+def test_message_starting_like_pcf_is_a_message_without_on_file(make_server, inbox):
+    port = make_server().start(0)
+    send_message("127.0.0.1", port, b"PCF1x")
+    assert recv(inbox) == [b"PCF1x"]
+
+
+def test_short_message_still_delivered(make_server, inbox):
+    port = make_server().start(0)
+    send_message("127.0.0.1", port, b"hi")
+    assert recv(inbox) == [b"hi"]
+
+
+def test_on_file_error_reported(inbox):
+    errors = queue.Queue()
+
+    def on_file(conn, ip, port, initial):
+        raise RuntimeError("boom")
+
+    s = ChatServer(lambda ip, port, data: inbox.put(data), errors.put, on_file)
+    try:
+        port = s.start(0)
+        send_message("127.0.0.1", port, b"PCF1abc")
+        assert "Error handling client" in errors.get(timeout=5)
+        assert inbox.empty()
+    finally:
+        s.stop()
