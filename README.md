@@ -293,6 +293,16 @@ IP is talking to theirs, when, and roughly how much. A file goes over a connecti
 with a visible `PCF1` marker, and its size shows roughly the file's size. Encrypted DNS hides the name you
 looked up, not who you then connect to. Relay mode (planned) will hide who you talk to from your own network.
 
+## Changes in 2.7.1
+
+- After a failed "Forgot password?" reset, the file lines keep working: they are loaded again at the next
+  unlock, so clicks and updates work and a sender's retry is accepted.
+- Errors with no message of their own now read properly (for example "unexpected error (ValueError)")
+  instead of "()".
+- Quitting, Erase or a reset while a resumed download is being checked no longer pauses.
+- Save as… on a file you're still sending asks you to wait until it's sent, instead of mixing up the two
+  progress counters.
+
 ## Changes in 2.7.0
 
 - **Send files** to a contact with a password (see Send files): **📎 Attach…** next to Send, or **Ctrl+V**
