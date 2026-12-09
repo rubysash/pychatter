@@ -15,6 +15,9 @@ message was sent and from which IP.*
   local network; across the internet the receiving side needs a port forward (see Connecting to someone).
 - End-to-end encryption with a password per connection; messages are stored encrypted, and the lock
   screen (password, idle lock, Ctrl+L) protects the window.
+- Privacy at rest: contacts' addresses and every message's time and direction are encrypted on disk too,
+  so a copy of `chat_app.db` doesn't say who you talk to or when. Per-contact auto-delete of old messages,
+  **Keep** for messages you want to hold on to, and **Settings > Erase everything…**.
 - A lock or biohazard icon on every connection, plus the badge next to Lock.
 - The server starts by itself when you unlock (saved port, default 6443); **Settings > Server…** and
   **Settings > Add Connection…** replace the old bottom row.
@@ -30,15 +33,13 @@ message was sent and from which IP.*
 
 ## What's next
 
-1. **Privacy at rest:** encrypt contacts' addresses and message times on disk; **Erase everything** (after
-   unlocking); per-contact auto-delete of old messages, with a "keep this message" option.
-2. **Send files** to a connection, in pieces, encrypted like messages (over Direct connections first).
-3. Remove the visible `PCE2` marker from messages and pad message sizes, so length and format reveal less.
-4. **Relay mode** (last): per connection, choose Direct or Relay. A Relay connection goes through a small
+1. **Send files** to a connection, in pieces, encrypted like messages (over Direct connections first).
+2. Remove the visible `PCE2` marker from messages and pad message sizes, so length and format reveal less.
+3. **Relay mode** (last): per connection, choose Direct or Relay. A Relay connection goes through a small
    Cloudflare relay you host, so neither side needs a port forward, messages arrive in real time and wait
    while the other person is offline. Encrypted end to end; the relay only sees scrambled data. Comes
    with a diagram and setup instructions. Files can then also go through the relay.
-5. Small fixes: the header can lose a few pixels at 200% display scaling and the minimum window width;
+4. Small fixes: the header can lose a few pixels at 200% display scaling and the minimum window width;
    Lock Settings… and the Help dialogs still open from the lock screen.
 
 ## etc
@@ -61,7 +62,8 @@ message was sent and from which IP.*
 - `tests/` - pytest suite
 - `tools/` - standalone helper scripts (wav generator, DB dumper, ...), not used by the app
   (`db_manager.py` is experimental). Run them from the repo root, e.g. `python tools/make_wavs.py`;
-  they need `requirements-dev.txt`.
+  they need `requirements-dev.txt`. `db_manager.py` still reads the 2.5 tables, so it finds nothing in a
+  2.6 database.
 
 ## Lock screen
 
@@ -81,12 +83,13 @@ The window can be locked behind a password so people walking past can't read you
   flash "New Message!", but no message text, IPs or connection names are shown. Messages that arrived
   while locked are in the log when you unlock (unless Freeze is on - they appear when you turn it off).
 
-**What 2.0 encrypts.** The lock password protects `chat_app.db`: message text, nicknames and connection
-passwords are encrypted in the file (AES-256-GCM, with a random key that your lock password unlocks).
-**What it doesn't.** IP addresses, ports, timestamps, colors and who talks to whom stay readable in the
-file and on the network. The keys stay in memory while the app runs, including while the lock screen is up,
-so the lock screen is still only a privacy screen against someone at your keyboard, and malware or anyone
-using your unlocked Windows account can read your chats. Lock Windows (Win+L) when you step away.
+**What it encrypts.** The lock password protects `chat_app.db`: contacts (addresses, ports, colors,
+nicknames, connection passwords) and messages (text, time, direction, the sender's IP and port) are
+encrypted in the file (AES-256-GCM, with a random key that your lock password unlocks); see Privacy for
+what still shows. **What it doesn't.** On the network, who talks to whom and when stays visible. The keys
+stay in memory while the app runs, including while the lock screen is up, so the lock screen is still only
+a privacy screen against someone at your keyboard, and malware or anyone using your unlocked Windows
+account can read your chats. Lock Windows (Win+L) when you step away.
 **On the network**, an encrypted chat hides the message text, but message lengths and timing are visible,
 and someone who records the traffic can try to guess the connection password offline, as many times as
 they like (scrypt and the 12+ character rules slow this down; a long, random password is what really
@@ -97,11 +100,11 @@ A dialog or menu that is already open when the window locks (for example a Delet
 confirmation, which names the IP) stays on screen until it is dismissed; confirming a delete after the
 lock has come up does nothing.
 
-**Forgot the password?** Click **Forgot password?** on the lock screen. Resetting **permanently scrambles
-all chat history, nicknames and connection passwords**: the messages are deleted and the nicknames and
-passwords are cleared (IPs, ports and colors stay). You have to type `RESET` to confirm, then you create a
-new lock password. There is no way to get the old history back. Anyone at your locked PC can do this: it
-destroys the history without revealing it.
+**Forgot the password?** Click **Forgot password?** on the lock screen. Resetting **permanently deletes
+all contacts, chat history, nicknames and connection passwords** (contacts too, since 2.6.0: their
+addresses are encrypted under the forgotten password). Your settings stay. You have to type `RESET` to
+confirm, then you create a new lock password. There is no way to get the old history back. Anyone at your
+locked PC can do this: it destroys the history without revealing it.
 
 ## Connections
 
@@ -140,8 +143,10 @@ destroys the history without revealing it.
   list is never narrower than 150 pixels, and the divider stops before the chat header (Delete Logs, Freeze,
   Lock, the badge and the server state) would be cut off. When the window gets too narrow for both, the list
   gives way.
-- **Right-click** a connection for **Rename…**, **Set Password…**, **Color** and **Delete Connection…**
-  (its messages are kept).
+- **Right-click** a connection for **Rename…**, **Set Password…**, **Auto-delete…** (see Privacy),
+  **Color** and **Delete Connection…** (its messages are kept).
+- **Right-click** a message in the log for **Keep (never auto-delete)**; kept messages show a ★ before the
+  name.
 - **Passwords:** a connection with a password sends and receives encrypted messages. Agree on the password
   with the other person out of band (in person or by phone, not over this chat), then both of you right-click
   the other and choose **Set Password…** (same rules as the lock password). Leave both fields empty and
@@ -172,6 +177,7 @@ destroys the history without revealing it.
   ![Server dialog](docs/images/server-dialog.png)
   ![Add Connection dialog](docs/images/add-connection-dialog.png)
 - **Lock Settings…** (see Lock screen).
+- **Auto-delete…** and **Erase everything…** (see Privacy). Both do nothing while the app is locked.
 - **Theme**: four dark (Darkly, the default, Superhero, Cyborg, Solar) and four light themes (Flatly,
   Litera, Cosmo, Yeti). Connection colors are darkened on light themes so they stay readable (WCAG AA).
 - **Log Font Size** and **Connections Font Size** (8-20).
@@ -179,6 +185,38 @@ destroys the history without revealing it.
 Your choices are saved in `chat_app.db` as soon as you pick them.
 
 ## Privacy
+
+**What's encrypted on disk.** Everything about who and when: contacts' addresses, ports, colors,
+nicknames, connection passwords and auto-delete settings; every message's text, time, direction, contact,
+and the IP and port it came from; and the recent message ids PyChatter keeps to spot repeated messages,
+with the times they were seen. All of it is encrypted with the key your lock password protects. **What
+still shows** to someone who copies `chat_app.db` without the password: how many contacts and messages
+there are, their rough sizes, and which messages belong to the same (unnamed) contact. Your settings are
+not encrypted: theme, font sizes, server port, divider width, the idle-lock minutes and the Unknown
+senders auto-delete days.
+
+**Auto-delete.** Right-click a contact and choose **Auto-delete…** to delete its messages once they are
+older than a number of days (1-3650; 0 means never, the default). **Settings > Auto-delete…** lists every
+contact with its value, an **Unknown senders** line for messages no contact owns, and **Set all to** to
+fill every line at once. Auto-delete runs when you first unlock, right after you save a change, and every
+hour while the app runs (also behind the lock screen); the log says how many messages it removed. A
+message's age is counted from its time, and it follows the rule of the contact the log names it after.
+
+**Keep.** Right-click a message in the log and choose **Keep (never auto-delete)**; it shows a ★ before
+the name and auto-delete leaves it alone. Delete Logs and Erase everything still remove kept messages, and
+Delete Logs' question says how many kept messages it will delete.
+
+**Erase everything.** **Settings > Erase everything…** (only while unlocked) wipes your contacts, all chat
+history, saved connection passwords, the recent message ids, your settings (all but the idle-lock minutes)
+and the old unencrypted v1 backup (`chat_app-v1-unencrypted*.db`) if there is one, then scrubs the file.
+Type your lock password and click the red **Erase**; a wrong password changes nothing. The old encryption
+key is destroyed: your lock password stays and protects a new, empty key, so anyone who later gets the
+password finds an empty app. Tick **Also change my lock password** to set a new one in the same step. On an
+SSD, fragments of old data can survive inside the drive, but they can't be read without the destroyed key.
+A fragment of that key could survive the same way, locked by your current password; changing the password
+in the same step means the password you use from then on can't open it. The server restarts on the
+default port, 6443, and the log says "Everything was erased." The theme, font sizes and divider keep their
+look until you restart PyChatter, which then starts with the defaults.
 
 **Hostname lookups.** When PyChatter looks up a contact's hostname it uses Windows' normal DNS, so whoever
 runs your DNS (usually your ISP or router) can see the names you look up. To encrypt those lookups, turn on
@@ -195,6 +233,26 @@ anyone who sees the lookup what it is. Use something neutral.
 password). But anyone watching the network (your ISP, the owner of the network you're on) can see that your
 IP is talking to theirs, when, and roughly how much. Encrypted DNS hides the name you looked up, not who you
 then connect to. Relay mode (planned) will hide who you talk to from your own network.
+
+## Changes in 2.6.0
+
+- **Privacy at rest.** Contacts' addresses, ports and colors, every message's time, direction, contact and
+  sender IP and port, and the recent message ids (used to spot repeated messages) are now encrypted in
+  `chat_app.db`, like message text and nicknames already were. What still shows without the password: how
+  many rows there are, their rough sizes and which messages share an unnamed contact (see Privacy).
+- **Upgrading:** the first unlock after upgrading converts your history once. The lock screen shows
+  "Securing your history…" while it runs, then the log says "Your history is now encrypted on disk." The
+  old readable tables are dropped and the file is scrubbed. If the conversion fails (e.g. a full disk),
+  nothing changes, the app stays locked with "Couldn't secure your history: … Free some disk space and
+  unlock again.", and the next unlock tries again.
+- **Auto-delete** per contact (right-click a contact, or **Settings > Auto-delete…** for every contact,
+  Unknown senders and Set all to), and **Keep (never auto-delete)** on single messages (right-click a
+  message; kept ones show a ★). Delete Logs' question says how many kept messages it will delete.
+- **Settings > Erase everything…** (only while unlocked, after your lock password): wipes contacts,
+  history, saved passwords, settings and the old v1 backup, and destroys the old encryption key; the lock
+  password stays, optionally changed in the same step.
+- **Forgot password?** now removes your contacts too (their addresses are encrypted under the forgotten
+  password); your settings still stay.
 
 ## Changes in 2.5.0
 
