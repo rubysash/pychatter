@@ -6,11 +6,15 @@ from collections.abc import Callable
 from tkinter import font as tkfont
 from tkinter import ttk
 
+from PIL import ImageTk
+
 from chatter.address import format_key
 from chatter.colors import is_valid_hex
 from chatter.config import CONNECTION_COLORS
+from chatter.file_line import describe, show_thumbnail
 from chatter.storage import Message
 from chatter.theme import DEFAULT_FONT_SIZE, Palette, current_palette
+from chatter.thumbs import load_thumbnail
 from chatter.tooltip import Tooltip
 
 _URL_RE = re.compile(r"http[s]?://(?:[a-zA-Z]|[0-9]|[$-_@.&+]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+")
@@ -22,6 +26,12 @@ MATCH_TAG = "match"
 KEEP_TAG = "keep"
 KEEP_MARK = "★ "
 KEEP_LABEL = "Keep (never auto-delete)"
+DELETE_FILE_LABEL = "Delete file"
+FILE_ACTION_TAG = "fileaction"
+VIEW_ACTION = "view"
+_ACTION_PREFIX = "fa:"
+_CLIP = "📎 "  # how a file line's description starts (file_line.describe)
+_THUMB_INDENT = "    "
 # Search matches: dark text on amber, readable on every theme (contrast about 13:1).
 _MATCH_BG = "#F2CC60"
 _MATCH_FG = "#000000"
@@ -39,11 +49,16 @@ class LogView(ttk.Frame):
 
     def __init__(self, parent, on_peer_click: Callable[[str], None],
                  on_need_more: Callable[[], None] | None = None,
-                 on_keep: Callable[[Message, bool], None] | None = None):
+                 on_keep: Callable[[Message, bool], None] | None = None,
+                 on_file_action: Callable[[Message, str], None] | None = None,
+                 on_delete_file: Callable[[Message], None] | None = None):
         super().__init__(parent)
         self._on_peer_click = on_peer_click
         self._on_need_more = on_need_more
         self._on_keep = on_keep
+        self._on_file_action = on_file_action
+        self._on_delete_file = on_delete_file
+        self._thumbs: dict[str, ImageTk.PhotoImage] = {}  # by file id; Tk drops unreferenced images
         self._menu: tk.Menu | None = None
         self.limit = 100
         self._last_key = None
@@ -68,6 +83,7 @@ class LogView(ttk.Frame):
         self.text.tag_configure("own", font=self._bold)
         self.text.tag_configure("hyperlink", font=self._bold, underline=1)
         self.text.tag_configure(MATCH_TAG, background=_MATCH_BG, foreground=_MATCH_FG)
+        self.text.tag_configure(FILE_ACTION_TAG, font=self._bold, underline=1)
         self.set_palette(self.palette)
         self.text.bind("<Button-1>", self._on_click)
         self.text.bind("<Button-3>", self._on_right_click)
@@ -90,16 +106,19 @@ class LogView(ttk.Frame):
 
     def show(self, messages: list[Message], colors: dict[str, str],
              names: dict[str, str] | None = None, addresses: dict[str, str] | None = None,
-             highlight: str = "") -> bool:
+             highlight: str = "", live: dict[str, tuple[str, int]] | None = None) -> bool:
         """Redraw if the messages, colors, nicknames, addresses or highlight changed. Returns
         True when it redrew. `colors`, `names` and `addresses` (each connection's saved address,
         in id order) are keyed by connection key; a message is drawn as the contact whose key
         is its peer and port, else the first contact with its peer address, else as the
         bare address. Keys are never parsed: without `addresses` there is no address fallback.
-        Every occurrence of `highlight` (case ignored) in a message's text gets the match tag."""
-        names, addresses = names or {}, addresses or {}
+        Every occurrence of `highlight` (case ignored) in a message's text gets the match tag.
+        `live` is FileManager.live(): file id -> (phase, percent) for the transfers in progress."""
+        names, addresses, live = names or {}, addresses or {}, live or {}
         key = (tuple(m.id for m in messages), tuple(sorted(colors.items())), tuple(sorted(names.items())),
-               tuple(addresses.items()), highlight, tuple(m.keep for m in messages))
+               tuple(addresses.items()), highlight, tuple(m.keep for m in messages),
+               tuple((m.file.state, m.file.reason) if m.file else None for m in messages),
+               tuple(sorted(live.items())))
         if key == self._last_key:
             return False
         self._last_key = key
@@ -129,6 +148,9 @@ class LogView(ttk.Frame):
             if m.keep:
                 self.text.insert("end", KEEP_MARK, (KEEP_TAG, msg_tag))
             self.text.insert("end", f"{arrow}{name}", (ink, "name", msg_tag), ": ", (ink, msg_tag))
+            if m.file is not None:
+                self._insert_file_line(m, name, ink, msg_tag, highlight, live.get(m.file.id))
+                continue
             text, suffix = m.text, _SUFFIXES.get(m.status, "")
             if m.status == "undecrypted":
                 known = conn in colors or peer in address_colors
@@ -157,7 +179,42 @@ class LogView(ttk.Frame):
         self.text["state"] = "disabled"
         self.text.see("end")
 
+    def _insert_file_line(self, m: Message, contact: str, ink: str, msg_tag: str, highlight: str,
+                          live: tuple[str, int] | None) -> None:
+        """The rest of a file message's line, after "name: ": its description with clickable
+        actions, then the thumbnail on a line of its own."""
+        assert m.file is not None
+        for i, (text, action) in enumerate(describe(m, contact, live)):
+            start = self.text.index("end-1c")
+            if action is None:
+                self.text.insert("end", text, (ink, msg_tag))
+            else:
+                self.text.insert("end", text, (ink, msg_tag, FILE_ACTION_TAG, f"fa:{action}"))
+            if i == 0 and highlight:  # "📎 name · size": only the name is searched
+                name_start = f"{start}+{len(_CLIP)}c"
+                self._tag_matches(highlight, name_start, f"{name_start}+{len(m.file.name)}c")
+        photo = self._thumbnail(m) if show_thumbnail(m) else None
+        if photo is not None:
+            self.text.insert("end", "\n" + _THUMB_INDENT, (msg_tag,))
+            start = self.text.index("end-1c")
+            self.text.image_create("end-1c", image=photo, padx=2, pady=2)
+            self.text.tag_add(f"fa:{VIEW_ACTION}", start, "end-1c")
+            self.text.tag_add(msg_tag, start, "end-1c")
+        self.text.insert("end", "\n", ())
+
+    def _thumbnail(self, m: Message) -> ImageTk.PhotoImage | None:
+        """The offer's thumbnail as a Tk image (cached by file id), None if it can't be decoded."""
+        assert m.file is not None and m.file.thumb is not None
+        photo = self._thumbs.get(m.file.id)
+        if photo is None:
+            image = load_thumbnail(m.file.thumb)
+            if image is None:
+                return None
+            photo = self._thumbs[m.file.id] = ImageTk.PhotoImage(image, master=self.text)
+        return photo
+
     def clear(self) -> None:
+        self._thumbs.clear()
         self._last_key = None
         self.text["state"] = "normal"
         self.text.delete("1.0", "end")
@@ -192,17 +249,27 @@ class LogView(ttk.Frame):
             for m in _URL_RE.finditer(line):
                 webbrowser.open(m.group(0))
                 return
-        message, _tags = self.message_at(event.x, event.y)
+        message, tags = self.message_at(event.x, event.y)
+        for tag in tags:
+            if message is not None and tag.startswith(_ACTION_PREFIX):
+                if self._on_file_action:
+                    self._on_file_action(message, tag[len(_ACTION_PREFIX):])
+                return
         self._on_peer_click((message.peer or message.ip) if message else "")
 
     def message_menu(self, message: Message) -> tk.Menu:
-        """The right-click menu of a message: one checkbutton, Keep (never auto-delete)."""
+        """The right-click menu of a message: the Keep (never auto-delete) checkbutton, and for
+        a file message Delete file (not once it is deleted)."""
         if self._menu is not None:
             self._menu.destroy()
         menu = self._menu = tk.Menu(self.text, tearoff=0)
         keep = tk.BooleanVar(menu, value=message.keep)
         menu.add_checkbutton(label=KEEP_LABEL, variable=keep,
                              command=lambda: self._on_keep and self._on_keep(message, keep.get()))
+        if message.file is not None:
+            deleted = message.file.state == "deleted"
+            menu.add_command(label=DELETE_FILE_LABEL, state="disabled" if deleted else "normal",
+                             command=lambda: self._on_delete_file and self._on_delete_file(message))
         return menu
 
     def _on_right_click(self, event) -> None:

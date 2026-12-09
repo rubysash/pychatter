@@ -1,10 +1,12 @@
+import io
 from dataclasses import replace
 
 import pytest
+from PIL import Image
 
 from chatter.colors import contrast_ratio
 from chatter.log_view import LogView
-from chatter.storage import Message
+from chatter.storage import FileInfo, Message
 from chatter.theme import Palette
 
 RED = "#FF7B72"  # Coral: readable on the dark theme, so drawn as is
@@ -283,3 +285,102 @@ def test_font_size_and_light_palette(view):
     view.show([msg(1, "lemon")], {"10.0.0.1:5000": "#FFF27A"})
     ink = next(t for t in tags_at(view, "lemon") if t.startswith("#"))
     assert ink != "#FFF27A" and contrast_ratio(ink, "#FFFFFF") >= 4.5
+
+
+# --- file lines ---
+
+def jpeg_bytes(size=(40, 30)):
+    buf = io.BytesIO()
+    Image.new("RGB", size, "red").save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def fmsg(i, state="offered", direction="in", name="trip.mp4", size=int(1.8 * 1024 ** 3), thumb=None,
+         reason="", file_id=None):
+    info = FileInfo(file_id or f"f{i}", name, size, "0" * 64, state=state, reason=reason, thumb=thumb)
+    return replace(msg(i, name, direction), file=info)
+
+
+def click_tag(view, tag):
+    """Click the middle of the first range tagged `tag`."""
+    view.text.update_idletasks()
+    start = view.text.tag_ranges(tag)[0]
+    x, y, w, h = view.text.bbox(start)
+    view.text.event_generate("<Button-1>", x=x + 2, y=y + h // 2)
+
+
+def test_file_offer_line_text(view):
+    view.show([fmsg(1)], {}, {"10.0.0.1:5000": "Bob"})
+    assert line(view) == "Bob: 📎 trip.mp4 · 1.8 GB · Accept · Decline"
+
+
+def test_click_accept_calls_file_action(tk_root):
+    peers, actions = [], []
+    v = LogView(tk_root, peers.append, on_file_action=lambda m, a: actions.append((m.id, a)))
+    v.pack()
+    v.show([fmsg(1)], {})
+    tk_root.update()
+    click_tag(v, "fa:accept")
+    assert actions == [(1, "accept")] and peers == []
+    click_tag(v, "fa:decline")
+    assert actions[-1] == (1, "decline") and peers == []
+
+
+def test_live_progress_redraws(view):
+    m = fmsg(1, "receiving")
+    view.show([m], {}, live={"f1": ("receiving", 10)})
+    assert "receiving 10%" in line(view)
+    assert view.show([m], {}, live={"f1": ("receiving", 63)})
+    assert "receiving 63%" in line(view)
+
+
+def test_state_change_redraws_same_ids(view):
+    view.show([fmsg(1, "offered")], {})
+    assert "Accept" in line(view)
+    assert view.show([fmsg(1, "done")], {})
+    assert "Save as…" in line(view) and "Accept" not in line(view)
+
+
+def test_thumbnail_embedded_and_clickable(tk_root):
+    actions = []
+    v = LogView(tk_root, lambda p: None, on_file_action=lambda m, a: actions.append(a))
+    v.pack()
+    v.show([fmsg(1, "done", thumb=jpeg_bytes())], {})
+    tk_root.update()
+    names = v.text.image_names()
+    assert len(names) == 1
+    assert "fa:view" in v.text.tag_names(v.text.index(names[0]))
+    click_tag(v, "fa:view")
+    assert actions == ["view"]
+
+
+def test_bad_thumbnail_skipped(view):
+    view.show([fmsg(1, "done", thumb=b"junk")], {})
+    assert not view.text.image_names()
+    assert "trip.mp4" in line(view)
+
+
+def test_menu_has_delete_file(tk_root):
+    deleted = []
+    v = LogView(tk_root, lambda p: None, on_delete_file=deleted.append)
+    m = fmsg(1, "done")
+    menu = v.message_menu(m)
+    assert [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)] == [
+        "Keep (never auto-delete)", "Delete file"]
+    assert menu.entrycget(1, "state") == "normal"
+    menu.invoke(1)
+    assert deleted == [m]
+    gone = v.message_menu(fmsg(2, "deleted"))
+    assert gone.entrycget(1, "state") == "disabled"
+
+
+def test_text_message_menu_unchanged(tk_root):
+    v = LogView(tk_root, lambda p: None)
+    menu = v.message_menu(msg(1))
+    assert menu.index("end") == 0
+
+
+def test_search_highlights_file_name(view):
+    view.show([fmsg(1, name="holiday.png", size=500)], {}, highlight="HOLI")
+    start = view.text.tag_ranges("match")[0]
+    assert view.text.get(start, view.text.tag_ranges("match")[1]) == "holi"
