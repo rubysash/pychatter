@@ -9,7 +9,7 @@ from dataclasses import replace
 
 import pytest
 
-from chatter import file_store
+from chatter import file_store, files
 from chatter.file_store import EncryptedFile
 from chatter.files import (
     BROKEN_OFFER,
@@ -535,6 +535,32 @@ def test_file_changed_while_preparing_fails(env, tmp_path):
     row = env.row(file_id)
     assert row.file.state == "failed" and row.file.reason == "the file changed" and env.events.sent == []
     env.fm.close(5)
+
+
+@pytest.mark.parametrize("action", ["cancel", "delete_file"])
+def test_stopping_a_preparing_file_tells_nobody(env, tmp_path, monkeypatch, action):
+    started, stopped = threading.Event(), threading.Event()
+
+    def slow_hash(path, cancel):  # hashing a big file: runs until cancelled
+        started.set()
+        if cancel.wait(5):
+            stopped.set()
+        return ""
+
+    monkeypatch.setattr(files, "hash_file", slow_hash)
+    path = tmp_path / "big.bin"
+    path.write_bytes(b"pretend this is big")
+    assert env.fm.send_file(KEY, path) is None
+    file_id = env.store.file_messages()[-1].file.id
+    assert started.wait(5)
+    getattr(env.fm, action)(file_id)
+    assert stopped.wait(5)  # the hash thread was told to stop
+    env.fm.close(5)
+    state = "cancelled" if action == "cancel" else "deleted"
+    assert env.state(file_id) == state
+    assert env.events.sent == [] and env.events.posted == []  # no control, no file_prepared
+    env.fm.on_event("file_prepared", file_id, "ab" * 32, None, "")  # one that was already queued
+    assert env.state(file_id) == state and env.events.sent == []
 
 
 def test_accept_failed_to_send_becomes_interrupted(env):

@@ -437,7 +437,8 @@ class FileManager:
         elif m.direction == "out" and m.file.state in ("preparing", *_OUT_OPEN):
             self._stop_out(file_id)
             self._update(m, state="cancelled", **self._drop_stored(m))
-            self._send(m, CANCEL)
+            if m.file.state != "preparing":  # a file still preparing was never offered: nothing to tell
+                self._send(m, CANCEL)
 
     def resume(self, file_id: str) -> None:
         m = self._message(file_id)
@@ -459,7 +460,7 @@ class FileManager:
 
     def delete_file(self, file_id: str) -> None:
         """Delete the file but keep its line. A file still waiting or transferring is first
-        declined or cancelled, which tells the other side."""
+        declined or cancelled, which tells the other side (unless it was never offered)."""
         m = self._message(file_id)
         if m is None or m.file.state == "deleted":
             return
