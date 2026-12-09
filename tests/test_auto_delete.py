@@ -5,9 +5,11 @@ from chatter.auto_delete import AUTO_DELETE_INTERVAL_MS, AutoDelete, removed_not
 from chatter.config import TIME_FORMAT
 from chatter.storage import Message
 
+IDLE = -1  # FakeRoot's "delay" for an after_idle job
+
 
 class FakeRoot:
-    """Records after() jobs instead of running them; tests run them by hand."""
+    """Records after() / after_idle() jobs instead of running them; tests run them by hand."""
 
     def __init__(self):
         self.jobs: dict[str, tuple[int, object]] = {}
@@ -19,21 +21,25 @@ class FakeRoot:
         self.jobs[job] = (ms, fn)
         return job
 
+    def after_idle(self, fn):
+        return self.after(IDLE, fn)
+
     def after_cancel(self, job):
         self.jobs.pop(job, None)
 
     def delays(self):
         return sorted(ms for ms, _ in self.jobs.values())
 
+    def run_one(self):
+        """Run the oldest idle or 0 ms job."""
+        job = next(job for job, (ms, _) in self.jobs.items() if ms in (IDLE, 0))
+        _ms, fn = self.jobs.pop(job)
+        fn()
+
     def run_steps(self):
-        """Run the 0 ms jobs (each may schedule the next) until none are left; how many ran."""
-        ran = 0
-        while due := [job for job, (ms, _) in self.jobs.items() if ms == 0]:
-            for job in due:
-                _ms, fn = self.jobs.pop(job)
-                fn()
-                ran += 1
-        return ran
+        """Run idle and 0 ms jobs (each may schedule the next) until none are left."""
+        while any(ms in (IDLE, 0) for ms, _ in self.jobs.values()):
+            self.run_one()
 
     def run_hourly(self):
         [job] = [job for job, (ms, _) in self.jobs.items() if ms == AUTO_DELETE_INTERVAL_MS]
@@ -70,9 +76,13 @@ def test_removed_notice():
 def test_one_run_over_several_batches_reports_once():
     root, store, done, runner = make([(1000, 3), (2000, 0), (None, 4)])
     runner.run()
-    assert root.delays() == [0]  # every step goes through after(0): the window keeps responding
+    assert root.delays() == [IDLE]  # each step waits for idle first: the window redraws between steps
     assert store.calls == []
-    assert root.run_steps() == 3
+    root.run_one()  # idle: queues the step on a 0 ms timer
+    assert root.delays() == [0] and store.calls == []
+    root.run_one()  # the step
+    assert len(store.calls) == 1 and root.delays() == [IDLE]  # the next one waits for idle again
+    root.run_steps()
     assert [after_id for _, after_id in store.calls] == [0, 1000, 2000]
     assert len({now for now, _ in store.calls}) == 1  # one "now" for the whole run
     assert done == [7]
@@ -82,10 +92,10 @@ def test_one_run_over_several_batches_reports_once():
 def test_run_during_a_run_does_nothing():
     root, store, done, runner = make([(1000, 1), (None, 1), (None, 5)])
     runner.run()
-    _job, (_ms, first) = root.jobs.popitem()
-    first()  # one step done, the next is scheduled
+    while not store.calls:
+        root.run_one()  # one step done, the next is scheduled
     runner.run()
-    assert len(root.jobs) == 1
+    assert len(root.jobs) == 1 and runner.running
     root.run_steps()
     assert done == [2]
     runner.run()  # finished: a new run starts
@@ -96,7 +106,7 @@ def test_run_during_a_run_does_nothing():
 def test_start_runs_now_then_every_interval():
     root, store, done, runner = make([(None, 0), (None, 2)])
     runner.start()
-    assert root.delays() == [0, AUTO_DELETE_INTERVAL_MS]
+    assert root.delays() == [IDLE, AUTO_DELETE_INTERVAL_MS]
     root.run_steps()
     assert done == [0]
     assert root.delays() == [AUTO_DELETE_INTERVAL_MS]
@@ -109,8 +119,14 @@ def test_start_runs_now_then_every_interval():
 def test_stop_cancels_everything():
     root, store, done, runner = make([(1000, 1), (None, 1), (None, 1)])
     runner.start()
+    assert root.delays() == [IDLE, AUTO_DELETE_INTERVAL_MS]
+    runner.stop()  # while the step waits for idle
+    assert root.jobs == {}
+    assert store.calls == [] and done == []
+    runner.start()
+    root.run_one()
     assert root.delays() == [0, AUTO_DELETE_INTERVAL_MS]
-    runner.stop()
+    runner.stop()  # while the step waits on its 0 ms timer
     assert root.jobs == {}
     assert store.calls == [] and done == []
     runner.stop()  # twice is fine
@@ -154,3 +170,31 @@ def test_runs_against_a_real_store(tk_root, store):
     assert done == [5]
     assert steps == [0, 2, 4, 6]  # two rows a step, then one that finds none left
     assert [m.text for m in store.messages()] == ["new"]
+
+
+def test_idle_handlers_run_between_steps(tk_root):
+    """Tk redraws widgets in idle handlers: one queued during a step must run long before the
+    run ends (a chain of 0 ms timers would starve it until the very last step)."""
+    idle_ran_after = []
+
+    class SlowStore:
+        calls = 0
+
+        def delete_expired(self, now, after_id=0):
+            SlowStore.calls += 1
+            if SlowStore.calls == 10:  # as a widget change queues its redraw
+                tk_root.after_idle(lambda: idle_ran_after.append(SlowStore.calls))
+            return (None, 0) if SlowStore.calls == 50 else (SlowStore.calls, 0)
+
+    done = []
+    runner = AutoDelete(tk_root, SlowStore(), done.append)
+    try:
+        runner.run()
+        for _ in range(200):
+            if done:
+                break
+            tk_root.update()
+    finally:
+        runner.stop()
+    assert done == [0] and SlowStore.calls == 50
+    assert idle_ran_after and idle_ran_after[0] <= 11  # right after the step that queued it
