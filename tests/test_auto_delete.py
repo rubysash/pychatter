@@ -89,18 +89,47 @@ def test_one_run_over_several_batches_reports_once():
     assert root.jobs == {}
 
 
-def test_run_during_a_run_does_nothing():
-    root, store, done, runner = make([(1000, 1), (None, 1), (None, 5)])
+def test_run_during_a_run_does_not_start_a_second_one_at_once():
+    root, store, done, runner = make([(1000, 1), (None, 1), (None, 5), (None, 6)])
     runner.run()
     while not store.calls:
         root.run_one()  # one step done, the next is scheduled
     runner.run()
-    assert len(root.jobs) == 1 and runner.running
+    assert len(root.jobs) == 1 and runner.running  # still the one run, no second job
     root.run_steps()
-    assert done == [2]
+    assert done == [2, 5]  # the follow-up ran after the first run reported
     runner.run()  # finished: a new run starts
     root.run_steps()
-    assert done == [2, 5]
+    assert done == [2, 5, 6]
+
+
+def test_run_during_a_run_queues_one_follow_up_run():
+    root, store, done, runner = make([(None, 3), (None, 4)])
+    runner.run()
+    runner.run()  # a rule saved mid-run
+    runner.run()  # and another: still only one follow-up
+    root.run_steps()
+    assert done == [3, 4]  # on_done once per run, the first run's total before the second starts
+    assert len(store.calls) == 2 and not runner.running and root.jobs == {}
+
+
+def test_no_follow_up_without_a_mid_run_request():
+    root, store, done, runner = make([(None, 3)])
+    runner.run()
+    root.run_steps()
+    assert done == [3] and len(store.calls) == 1
+
+
+def test_stop_clears_the_pending_follow_up():
+    root, store, done, runner = make([(None, 3), (None, 4)])
+    runner.run()
+    runner.run()
+    runner.stop()
+    root.run_steps()
+    assert done == [] and store.calls == []
+    runner.run()  # a fresh run after stop has no leftover follow-up
+    root.run_steps()
+    assert done == [3] and len(store.calls) == 1
 
 
 def test_start_runs_now_then_every_interval():

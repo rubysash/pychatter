@@ -356,8 +356,8 @@ class ChatApp:
         self.connection_list.set_font_size(size)
 
     # Dialogs
-    # Server… and Add Connection… do nothing while locked (the menu bar stays live):
-    # the server and the connections are the owner's.
+    # Server…, Add Connection…, Lock Settings… and the Help dialogs do nothing while locked
+    # (the menu bar stays live): the server and the connections are the owner's.
     def open_server_dialog(self) -> ServerDialog | None:
         if self.lock.is_locked:
             return None
@@ -369,14 +369,20 @@ class ChatApp:
         return self.dialogs.open("add_connection", lambda: AddConnectionDialog(
             self.root, self.connections.next_free_color(), self.add_connection))
 
-    def open_lock_settings(self) -> LockSettingsDialog:
+    def open_lock_settings(self) -> LockSettingsDialog | None:
+        if self.lock.is_locked:
+            return None
         return self.dialogs.open("lock", lambda: LockSettingsDialog(self.root, self.lock))
 
-    def open_connect_help(self) -> ConnectHelpDialog:
+    def open_connect_help(self) -> ConnectHelpDialog | None:
+        if self.lock.is_locked:
+            return None
         return self.dialogs.open("connect", lambda: ConnectHelpDialog(
             self.root, self._listen_port(), local_ips(), self.server_control.is_running))
 
-    def open_firewall_help(self) -> FirewallHelpDialog:
+    def open_firewall_help(self) -> FirewallHelpDialog | None:
+        if self.lock.is_locked:
+            return None
         return self.dialogs.open("firewall", lambda: FirewallHelpDialog(self.root, self._listen_port()))
 
     def set_connection_password(self, key: str) -> PasswordDialog:

@@ -166,6 +166,7 @@ def test_lock_closes_settings_dialog(unlocked):
     dialog = open_settings(unlocked)
     unlocked.lock.lock()
     assert dialog.winfo_exists() == 0
+    assert unlocked.lock.try_unlock(PW)
     again = open_settings(unlocked)  # a fresh one opens after unlocking
     assert again is not dialog and again.winfo_exists()
 
@@ -413,6 +414,20 @@ def test_connect_help_shows_listen_port_and_closes_on_lock(unlocked):
     assert unlocked.open_connect_help() is dialog
     unlocked.lock.lock()
     assert not dialog.winfo_exists()
+
+
+def test_lock_settings_and_help_dialogs_ignored_while_locked(unlocked):
+    unlocked.lock.lock()
+    assert unlocked.open_lock_settings() is None
+    assert unlocked.open_connect_help() is None
+    assert unlocked.open_firewall_help() is None
+    assert unlocked.lock.try_unlock(PW)
+    dialogs = [unlocked.open_lock_settings(), unlocked.open_connect_help(), unlocked.open_firewall_help()]
+    for dialog in dialogs:
+        assert dialog is not None
+        dialog.withdraw()
+    for dialog in dialogs:
+        dialog.destroy()
 
 
 def test_lock_closes_dialogs_server_keeps_running(unlocked):

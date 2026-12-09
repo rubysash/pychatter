@@ -138,6 +138,67 @@ def test_all_dialog_refuses_bad_days(all_dialog, saved, text, row):
     assert saved == [] and all_dialog.winfo_exists()
 
 
+def make_all(tk_root, saved, contacts):
+    d = AutoDeleteDialog(tk_root, contacts, 30, lambda days, unknown: saved.append((days, unknown)))
+    d.withdraw()
+    return d
+
+
+def test_many_contacts_scroll_and_save_stays_reachable(tk_root, saved):
+    contacts = [(f"10.0.{i}.1:5000", f"Name {i}", i) for i in range(25)]
+    d = make_all(tk_root, saved, contacts)
+    try:
+        d.update_idletasks()
+        assert d.scrollbar is not None
+        assert d.winfo_reqheight() < 600
+        assert d.save_button.winfo_exists() and d.unknown_spinbox.winfo_exists()
+        assert len(d.spinboxes) == 25 and d.canvas.bind("<MouseWheel>")
+        d.spinboxes["10.0.24.1:5000"].set("99")
+        assert d.save() is True
+        days, unknown = saved[0]
+        assert len(days) == 25 and days["10.0.24.1:5000"] == 99 and days["10.0.3.1:5000"] == 3
+        assert unknown == 30
+    finally:
+        if d.winfo_exists():
+            d.destroy()
+
+
+def test_wheel_scrolls_the_rows(tk_root, saved):
+    from types import SimpleNamespace
+    d = make_all(tk_root, saved, [(f"10.0.{i}.1:5000", f"N{i}", 0) for i in range(12)])
+    try:
+        calls = []
+        d.canvas.yview_scroll = lambda n, what: calls.append((n, what))
+        d._on_wheel(SimpleNamespace(delta=-120))
+        d._on_wheel(SimpleNamespace(delta=120))
+        assert calls == [(1, "units"), (-1, "units")]
+    finally:
+        d.destroy()
+
+
+def test_few_contacts_have_no_scrollbar(all_dialog):
+    assert all_dialog.scrollbar is None
+
+
+def test_ten_contacts_do_not_scroll(tk_root, saved):
+    d = make_all(tk_root, saved, [(f"10.0.{i}.1:5000", f"N{i}", 0) for i in range(10)])
+    try:
+        assert d.scrollbar is None
+    finally:
+        d.destroy()
+
+
+def test_duplicate_names_show_their_keys(tk_root, saved):
+    contacts = [("10.0.0.1:5000", "Sam", 1), ("10.0.0.2:5000", "Sam", 2), ("10.0.0.3:5000", "Ann", 3)]
+    d = make_all(tk_root, saved, contacts)
+    try:
+        texts = labels(d)
+        assert "Sam (10.0.0.1:5000)" in texts and "Sam (10.0.0.2:5000)" in texts
+        assert "Ann" in texts and "Sam" not in texts
+    finally:
+        d.destroy()
+
+
 def test_all_dialog_with_no_contacts(tk_root, saved):
     d = AutoDeleteDialog(tk_root, [], 0, lambda days, unknown: saved.append((days, unknown)))
     d.withdraw()

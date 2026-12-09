@@ -11,6 +11,7 @@ AUTO_DELETE_ERROR = f"Days must be a whole number from 0 (never) to {MAX_AUTO_DE
 NEVER_HINT = "0 = never"
 KEPT_HINT = "Messages marked Keep are never auto-deleted."
 UNKNOWN_SENDERS = "Unknown senders"
+MAX_VISIBLE_ROWS = 10  # more contacts than this and the rows scroll
 
 
 def parse_days(text: str) -> int | None:
@@ -115,17 +116,56 @@ class AutoDeleteDialog(_AutoDeleteBase):
         ttk.Label(body, text="Delete messages older than (days):").grid(
             row=2, column=0, columnspan=3, pady=(0, 4), sticky="w")
         self.spinboxes: dict[str, ttk.Spinbox] = {}
-        row = 3
+        self.scrollbar: ttk.Scrollbar | None = None
+        self.canvas: tk.Canvas | None = None
+        names = [name for _key, name, _days in contacts]
+        scrolls = len(contacts) > MAX_VISIBLE_ROWS
+        rows_parent: tk.Misc = body
+        if scrolls:
+            rows_parent = self._scroll_area(row=3)
+        row = 0 if scrolls else 3
         for key, name, days in contacts:
-            self.spinboxes[key] = self._row(row, name, days)
+            shown = f"{name} ({key})" if names.count(name) > 1 else name
+            self.spinboxes[key] = self._row(rows_parent, row, shown, days)
             row += 1
-        self.unknown_spinbox = self._row(row, UNKNOWN_SENDERS, unknown_days)
+        if scrolls:
+            self._size_scroll_area(rows_parent)
+            row = 4
+        self.unknown_spinbox = self._row(body, row, UNKNOWN_SENDERS, unknown_days)
         self._finish(row + 1)
         next(iter(self.spinboxes.values()), self.unknown_spinbox).focus_set()
 
-    def _row(self, row: int, label: str, days: int) -> ttk.Spinbox:
-        ttk.Label(self.body, text=label).grid(row=row, column=0, padx=(0, 10), pady=2, sticky="w")
-        spin = _days_spinbox(self.body, days)
+    def _scroll_area(self, row: int) -> ttk.Frame:
+        """A canvas with a scrollbar at body grid row `row`; returns the frame the rows go in."""
+        holder = ttk.Frame(self.body)
+        holder.grid(row=row, column=0, columnspan=3, sticky="nsew")
+        self.canvas = tk.Canvas(holder, highlightthickness=0, borderwidth=0)
+        self.scrollbar = ttk.Scrollbar(holder, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.scrollbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        inner = ttk.Frame(self.canvas)
+        self.canvas.create_window(0, 0, window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        return inner
+
+    def _size_scroll_area(self, inner: ttk.Frame) -> None:
+        """Show MAX_VISIBLE_ROWS rows at a time, and let the wheel scroll while the pointer is
+        over the rows (the bindings live on the rows' own widgets, so nothing global is left
+        behind and the lock screen's activity bindings are untouched)."""
+        inner.update_idletasks()
+        height = inner.grid_bbox(0, 0, 1, MAX_VISIBLE_ROWS - 1)[3]
+        self.canvas.configure(width=inner.winfo_reqwidth(), height=height)
+        for widget in (self.canvas, inner, *inner.winfo_children()):
+            widget.bind("<MouseWheel>", self._on_wheel)
+
+    def _on_wheel(self, event: tk.Event) -> str:
+        self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        return "break"
+
+    def _row(self, parent: tk.Misc, row: int, label: str, days: int) -> ttk.Spinbox:
+        ttk.Label(parent, text=label).grid(row=row, column=0, padx=(0, 10), pady=2, sticky="w")
+        spin = _days_spinbox(parent, days)
         spin.grid(row=row, column=1, pady=2, sticky="w")
         return spin
 

@@ -28,6 +28,7 @@ class AutoDelete:
         self._step_job: str | None = None
         self._hourly_job: str | None = None
         self._running = False
+        self._pending = False  # run() was called mid-run: start one more run when this one ends
         self._now = datetime.datetime.now()
         self._total = 0
 
@@ -42,8 +43,10 @@ class AutoDelete:
         self._hourly_job = self._root.after(AUTO_DELETE_INTERVAL_MS, self._hourly)
 
     def run(self) -> None:
-        """Start a run; nothing if one is in progress."""
+        """Start a run. During a run, ask for one more when it ends (however many times), so a
+        rule saved mid-run reaches the rows that run had already passed."""
         if self._running:
+            self._pending = True
             return
         self._running = True
         self._now = datetime.datetime.now()  # one cutoff for the whole run
@@ -55,6 +58,7 @@ class AutoDelete:
         jobs = (self._step_job, self._hourly_job)
         self._step_job = self._hourly_job = None
         self._running = False
+        self._pending = False
         for job in jobs:
             if job is not None:
                 self._root.after_cancel(job)
@@ -76,6 +80,9 @@ class AutoDelete:
             return
         self._running = False
         self._on_done(self._total)
+        if self._pending:
+            self._pending = False
+            self.run()
 
     def _schedule_step(self, after_id: int) -> None:
         """Run the next step once Tk is idle, through a 0 ms timer (the Tcl idiom). A timer that
