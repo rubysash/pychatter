@@ -449,3 +449,78 @@ def test_done_replies_at_once_when_nothing_is_missing(env):
     with sock:
         assert read_reply(sock) == (DONE, 0)
     assert collect(env.inbox) == [("file_finished", "all", "done", "")]
+
+
+# --- final review fixes ---
+
+def test_header_from_an_address_no_contact_has_is_refused_without_deriving(env, monkeypatch):
+    """The file's contact is saved as 10.9.8.7: a header from 127.0.0.1 is refused before any
+    password is tried, so a stranger can't make this side run scrypt."""
+    contact = Connection("10.9.8.7", 6000, "#ffffff", password=PW)
+    env.server_keys.update([contact])
+    env.recv_key = contact.key
+    data = os.urandom(3000)
+    env.expect("far", data)
+    env.client_keys.file_send_key(env.send_key)  # the sender's own key, derived beforehand
+    derived = []
+    real = crypto.derive_key
+    monkeypatch.setattr(crypto, "derive_key", lambda *a, **kw: derived.append(a) or real(*a, **kw))
+    sock, _ = open_raw(env, "far", len(data))
+    with sock:
+        assert read_reply(sock) == (REFUSED, 0)
+    assert derived == []
+    assert drain(env.inbox) == []
+
+
+def test_slow_resume_check_does_not_time_the_sender_out(env, monkeypatch):
+    """The receiver re-hashes the pieces it already has before its first reply; the sender's
+    wait for that reply grows with the file's size, so a slow disk can't make it give up."""
+    monkeypatch.setattr(transfer, "FILE_IDLE_SECONDS", 0.5)
+    monkeypatch.setattr(transfer, "VERIFY_RATE", 5000)  # 10.5 KB: the first and last waits get 2 s more
+    path, data = env.source_file(10 * 1024 + 512)
+    e = env.expect("slow", data)
+    ef = EncryptedFile(e.path, e.file_key, "slow")
+    for i in range(4):
+        ef.append(i, data[i * 1024:(i + 1) * 1024])
+    real = EncryptedFile.read_piece
+
+    def slow(self, index):
+        time.sleep(0.2)
+        return real(self, index)
+
+    monkeypatch.setattr(EncryptedFile, "read_piece", slow)
+    env.upload("slow", len(data), env.plain_source(path))
+    assert collect(env.outbox)[-1] == ("file_finished", "slow", "done", "")
+    assert collect(env.inbox)[-1] == ("file_finished", "slow", "done", "")
+
+
+def test_resume_over_a_wrong_piece_on_disk_fails_the_checksum(env):
+    path, data = env.source_file(5 * 1024)
+    e = env.expect("bad", data)
+    ef = EncryptedFile(e.path, e.file_key, "bad")
+    ef.append(0, data[:1024])
+    ef.append(1, os.urandom(1024))  # sealed fine, but not the sender's piece
+    source = RecordingSource(env.plain_source(path))
+    env.upload("bad", len(data), source)
+    assert collect(env.outbox)[-1] == ("file_finished", "bad", "failed", "the other side couldn't save it")
+    assert collect(env.inbox)[-1] == ("file_finished", "bad", "failed", "checksum mismatch")
+    assert source.reads == [2, 3, 4]
+
+
+@pytest.mark.parametrize("where", ["problem", "read"])
+def test_unexpected_error_in_an_upload_still_ends_it(env, where):
+    class Broken:
+        def problem(self):
+            if where == "problem":
+                raise ValueError("bad state")
+            return None
+
+        def read(self, index):
+            raise ValueError("bad state")
+
+    env.expect("bug", b"x" * 3000)
+    env.upload("bug", 3000, Broken())
+    kind, file_id, outcome, reason = collect(env.outbox)[-1]
+    assert (kind, file_id, outcome) == ("file_finished", "bug", "interrupted")
+    assert "bad state" in reason
+    env.join()

@@ -147,7 +147,7 @@ def test_file_send_key_and_open_file_header_roundtrip():
     salt, key = ring.file_send_key(k)
     assert salt == b"s" * 16
     blob = crypto.seal(key, b"hdr", b"PCF1" + salt)
-    assert ring.open_file_header([k], salt, b"PCF1" + salt, blob) == (k, key, b"hdr")
+    assert ring.open_file_header("10.0.0.1", [k], salt, b"PCF1" + salt, blob) == (k, key, b"hdr")
 
 
 def test_open_file_header_tries_old_password():
@@ -157,7 +157,7 @@ def test_open_file_header_tries_old_password():
     blob = crypto.seal(key, b"hdr", b"PCF1" + salt)
     ring = KeyRing()
     ring.update([conn("10.0.0.1", 6000, "newpass", old_password="oldpass")])
-    assert ring.open_file_header(["10.0.0.1:6000"], salt, b"PCF1" + salt, blob) == (
+    assert ring.open_file_header("10.0.0.1", ["10.0.0.1:6000"], salt, b"PCF1" + salt, blob) == (
         "10.0.0.1:6000", key, b"hdr")
 
 
@@ -166,8 +166,38 @@ def test_open_file_header_none_for_other_keys():
     ring.update([conn("10.0.0.1", 5000, "pw"), conn("10.0.0.3", 1, "other")])
     salt, key = ring.file_send_key("10.0.0.1:5000")
     blob = crypto.seal(key, b"hdr", b"PCF1" + salt)
-    assert ring.open_file_header(["10.0.0.3:1", "nope"], salt, b"PCF1" + salt, blob) is None
-    assert ring.open_file_header([], salt, b"PCF1" + salt, blob) is None
+    assert ring.open_file_header("10.0.0.3", ["10.0.0.3:1", "nope"], salt, b"PCF1" + salt, blob) is None
+    assert ring.open_file_header("10.0.0.1", [], salt, b"PCF1" + salt, blob) is None
+
+
+def test_open_file_header_refuses_a_sender_no_contact_matches(monkeypatch):
+    """Like messages, a file header is only tried with the passwords of contacts the sender's
+    IP matches: a stranger can't make this side run scrypt (or flush the key cache)."""
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 5000, "pw")])
+    k = "10.0.0.1:5000"
+    salt, key = ring.file_send_key(k)
+    blob = crypto.seal(key, b"hdr", b"PCF1" + salt)
+    ring.forget()  # an empty key cache: a password tried now would be derived
+    ring.update([conn("10.0.0.1", 5000, "pw")])
+    derived = []
+    real = crypto.derive_key
+    monkeypatch.setattr(crypto, "derive_key", lambda *a, **kw: derived.append(a) or real(*a, **kw))
+    assert ring.open_file_header("6.6.6.6", [k], salt, b"PCF1" + salt, blob) is None
+    assert derived == []
+    assert ring.open_file_header("10.0.0.1", [k], salt, b"PCF1" + salt, blob) == (k, key, b"hdr")
+    assert len(derived) == 1
+
+
+def test_open_file_header_looks_up_a_stale_hostname_contact():
+    ring, lookup = resolving_ring({"carl.example.net": {"2.2.2.2"}})
+    ring.update([conn("carl.example.net", 7000, "carl-pw")])
+    k = "carl.example.net:7000"
+    salt, key = ring.file_send_key(k)
+    blob = crypto.seal(key, b"hdr", b"PCF1" + salt)
+    assert ring.open_file_header("2.2.2.2", [k], salt, b"PCF1" + salt, blob) == (k, key, b"hdr")
+    assert lookup.calls == ["carl.example.net"]
+    assert ring.open_file_header("3.3.3.3", [k], salt, b"PCF1" + salt, blob) is None
 
 
 def test_update_from_another_thread_is_safe():

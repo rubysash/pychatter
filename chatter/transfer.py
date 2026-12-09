@@ -9,10 +9,15 @@ unread bytes in flight when the other closes after a final reply):
      receiver stores it re-sealed in an EncryptedFile and replies NEXT(i+1).
   4. after the last piece the receiver checks the SHA-256 and replies DONE or FAILED.
 
+The receiver hashes the plaintext as pieces arrive; on a resume it first re-hashes the pieces it
+already has, before its first reply. The sender's waits for that first reply and for the final
+one grow with the file's size (see _reply_wait), so a big resume can't time it out.
+
 Upload threads and server handler threads never touch Tk or the DB: they only call `post`.
 """
 
 import contextlib
+import hashlib
 import json
 import socket
 import struct
@@ -32,6 +37,7 @@ CONNECT_SECONDS = 10.0
 RETRY_DELAYS = (2.0, 10.0, 30.0)
 MAX_UPLOADS = 3
 MAX_HEADER = 4096
+VERIFY_RATE = 20 << 20  # bytes a second the receiver is assumed to re-read and hash, at the least
 
 NEXT = 0
 DONE = 1
@@ -84,6 +90,12 @@ def _piece_aad(file_id: str, index: int, count: int) -> bytes:
 
 def _header_aad(salt: bytes) -> bytes:
     return FILE_MAGIC + salt
+
+
+def _reply_wait(size: int) -> float:
+    """Seconds the sender waits for the receiver's first and final replies: before its first
+    reply a resuming receiver re-hashes the pieces it already has, up to the whole file."""
+    return FILE_IDLE_SECONDS + size / VERIFY_RATE
 
 
 def _parse_header(plaintext: bytes) -> tuple[str, int, int] | None:
@@ -177,6 +189,10 @@ def upload(job: UploadJob, keyring: KeyRing, slots: threading.Semaphore,
     try:
         if not job.cancel.is_set():
             _upload(job, keyring, delays)
+    except Exception as e:  # a bug or an odd source: the line must never stay "sending"
+        if not job.cancel.is_set():
+            reason = f"unexpected error ({e or type(e).__name__})"
+            job.post("file_finished", job.file_id, "interrupted", reason)
     finally:
         slots.release()
 
@@ -223,12 +239,13 @@ def _attempt(job: UploadJob, salt: bytes, key: bytes,
     sealed = crypto.seal(key, header, _header_aad(salt))
     piece_key = wire.file_piece_key(key, job.file_id)
     with socket.create_connection((job.address, job.port), timeout=CONNECT_SECONDS) as sock:
-        sock.settimeout(FILE_IDLE_SECONDS)
+        sock.settimeout(_reply_wait(job.size))  # the first reply may follow a resume's re-hash
         stream = _Stream(sock)
         stream.send(FILE_MAGIC + salt + _LEN.pack(len(sealed)) + sealed)
         sent_any = False
         while True:
             code, value = stream.read_reply()
+            sock.settimeout(FILE_IDLE_SECONDS)
             if job.cancel.is_set():
                 return None
             if code == DONE:
@@ -253,6 +270,8 @@ def _attempt(job: UploadJob, salt: bytes, key: bytes,
             frame = crypto.seal(piece_key, piece, _piece_aad(job.file_id, value, count))
             stream.send(_LEN.pack(len(frame)) + frame)
             sent_any = True
+            if value == count - 1:  # the final reply comes after the receiver's checksum
+                sock.settimeout(_reply_wait(job.size))
 
 
 # ---- receiver ----
@@ -318,7 +337,7 @@ class InboundRegistry:
         conn.settimeout(FILE_IDLE_SECONDS)
         stream = _Stream(conn, initial)
         try:
-            opened = self._open_header(stream, conn)
+            opened = self._open_header(stream, conn, ip)
         except OSError:
             return  # closed, timed out or oversized before any expectation matched: nothing to report
         if opened is None:
@@ -333,9 +352,10 @@ class InboundRegistry:
                 if self._active.get(e.file_id) is conn:
                     del self._active[e.file_id]
 
-    def _open_header(self, stream: _Stream, conn: socket.socket) -> tuple[Expected, bytes] | None:
-        """Read and open the header; on success the file is marked active on `conn`.
-        None means refuse: no expectation, wrong contact, size/count mismatch or already active."""
+    def _open_header(self, stream: _Stream, conn: socket.socket, ip: str) -> tuple[Expected, bytes] | None:
+        """Read and open the header sent from `ip`; on success the file is marked active on `conn`.
+        None means refuse: no expectation, a sender none of the expected contacts matches (no key
+        is derived then), wrong contact, size/count mismatch or already active."""
         if stream.read_exact(len(FILE_MAGIC)) != FILE_MAGIC:
             raise ConnectionError("not a file connection")
         salt = stream.read_exact(crypto.SALT_LEN)
@@ -343,7 +363,7 @@ class InboundRegistry:
         aad = _header_aad(salt)
         with self._lock:
             conn_keys = list(dict.fromkeys(e.conn_key for e in self._expected.values()))
-        opened = self._keyring.open_file_header(conn_keys, salt, aad, blob)
+        opened = self._keyring.open_file_header(ip, conn_keys, salt, aad, blob)
         if opened is None:
             return None
         conn_key, key, plaintext = opened
@@ -357,7 +377,7 @@ class InboundRegistry:
             return None
         if e.conn_key != conn_key:
             # Two contacts may share a password: only this file's contact may send it.
-            again = self._keyring.open_file_header([e.conn_key], salt, aad, blob)
+            again = self._keyring.open_file_header(ip, [e.conn_key], salt, aad, blob)
             if again is None:
                 return None
             key = again[1]
@@ -382,10 +402,13 @@ class InboundRegistry:
         file_id, size = e.file_id, e.size
         count = piece_count(size)
         ef = EncryptedFile(e.path, e.file_key, file_id)
+        digest = hashlib.sha256()  # of the plaintext so far: no whole-file re-read at the end
         try:
             have = ef.pieces_on_disk(size)
             ef.truncate(have, size)  # drop a record cut short after the last whole piece
-        except OSError as ex:
+            for i in range(have):  # a resume: before the first reply (the sender waits longer for it)
+                digest.update(ef.read_piece(i))
+        except (OSError, crypto.DecryptionError) as ex:
             self._finish(stream, e, FAILED, "failed", f"couldn't save the file ({ex})")
             return
         piece_key = wire.file_piece_key(key, file_id)
@@ -406,16 +429,12 @@ class InboundRegistry:
                 except OSError as ex:
                     self._finish(stream, e, FAILED, "failed", f"couldn't save the file ({ex})")
                     return
+                digest.update(piece)
                 self._post(e, "file_progress", file_id, i + 1)
         except OSError:
             self._post(e, "file_finished", file_id, "interrupted", "")
             return
-        try:
-            ok = ef.sha256(size) == e.sha256
-        except (OSError, crypto.DecryptionError) as ex:
-            self._finish(stream, e, FAILED, "failed", f"couldn't save the file ({ex})")
-            return
-        if ok:
+        if digest.hexdigest() == e.sha256:
             self._finish(stream, e, DONE, "done")
         else:
             self._finish(stream, e, FAILED, "failed", "checksum mismatch")

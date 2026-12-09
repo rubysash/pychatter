@@ -174,15 +174,34 @@ class KeyRing:
         entry = self._sealing_entry(conn_key)
         return entry.salt, self._cache.get(entry.password, entry.salt)
 
-    def open_file_header(self, conn_keys: Iterable[str], salt: bytes, aad: bytes,
+    def open_file_header(self, ip: str, conn_keys: Iterable[str], salt: bytes, aad: bytes,
                          blob: bytes) -> tuple[str, bytes, bytes] | None:
-        """Open a file header with the current, then old, password of each listed connection.
-        Returns (conn_key, key, plaintext) of the first that opens, else None."""
+        """Open a file header received from `ip` (a normalized IP address) with the current,
+        then old, password of each listed connection that the sender matches as for messages
+        (see _matches). Returns (conn_key, key, plaintext) of the first that opens, else None.
+
+        A sender no listed connection matches is refused before any key is derived, so a
+        stranger can't make this side run scrypt or flush the key cache. When nothing opens
+        and hostname contacts are stale, they are looked up once (blocks, bounded by the
+        resolver's timeout: network threads only) and the newly matched ones are tried."""
+        wanted = list(dict.fromkeys(conn_keys))
+        tried: set[str] = set()
         snap = self._snapshot()
-        for conn_key in conn_keys:
+        opened = self._open_header(snap, ip, wanted, tried, salt, aad, blob)
+        if opened is None and self._refresh_stale(snap):
+            snap = self._snapshot()  # a reset during the lookup: never use the old passwords
+            opened = self._open_header(snap, ip, wanted, tried, salt, aad, blob)
+        return opened
+
+    def _open_header(self, snap: _Snapshot, ip: str, wanted: list[str], tried: set[str], salt: bytes,
+                     aad: bytes, blob: bytes) -> tuple[str, bytes, bytes] | None:
+        """Try the wanted connections `ip` matches and that aren't in `tried` (added to it)."""
+        matched = {e.key for e in self._matches(snap, ip)}
+        for conn_key in wanted:
             entry = snap.by_key.get(conn_key)
-            if entry is None:
+            if entry is None or conn_key not in matched or conn_key in tried:
                 continue
+            tried.add(conn_key)
             for password in (entry.password, entry.old_password):
                 if not password:
                     continue
