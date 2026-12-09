@@ -2,14 +2,14 @@
 import base64
 import os
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from chatter.address import format_key
-from chatter.crypto import DecryptionError
 from chatter.rows import RowCipher
 from chatter.vault import DB_KEY_SETTING, Vault
 
@@ -59,12 +59,15 @@ class ResetScrubError(Exception):
 V1_NOTE_SETTING = "v1_backup"
 UNREADABLE_TEXT = "[unreadable]"
 LOG_SEARCH_LIMIT = 500  # the most matches the log search shows
+MESSAGE_CACHE_SIZE = 5000  # decrypted messages kept by row id (the least recently used go first)
 
 _CONTACTS = "connections2"
 _SEEN = "seen2"
+_MESSAGES = "messages2"
 
-# Contacts and seen ids are sealed rows (chatter.rows): an opaque fingerprint to look a row up
-# by, and one encrypted blob holding everything else, bound to its table, id and fingerprint.
+# Contacts, messages and seen ids are sealed rows (chatter.rows): an opaque fingerprint to look
+# a row up by, and one encrypted blob holding everything else, bound to its table, id and
+# fingerprint. A message's fingerprint is its peer's, so one contact's history is one lookup.
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS connections2 (
     id INTEGER PRIMARY KEY,
@@ -75,24 +78,17 @@ CREATE TABLE IF NOT EXISTS seen2 (
     fp TEXT PRIMARY KEY,
     data TEXT
 );
-CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    timestamp TEXT,
-    ip TEXT,
-    port INTEGER,
-    message TEXT,
-    delivery_status TEXT DEFAULT 'success',
-    direction TEXT NOT NULL DEFAULT 'in',
-    payload TEXT,
-    peer TEXT
+CREATE TABLE IF NOT EXISTS messages2 (
+    id INTEGER PRIMARY KEY,
+    peer_fp TEXT,
+    data TEXT
 );
+CREATE INDEX IF NOT EXISTS messages2_peer ON messages2 (peer_fp);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
 """
-
-_MSG_COLS = "id, timestamp, ip, port, message, delivery_status, direction, payload, peer"
 
 
 def _contact_data(c: Connection) -> dict:
@@ -115,8 +111,40 @@ def _contact_from(data: dict) -> Connection | None:
                       password_unreadable=bool(data.get("pw_unreadable", False)))
 
 
-def _msg_aad(col: str, ts: str, ip: str, port: int, direction: str) -> bytes:
-    return f"messages.{col}|{ts}|{ip}:{port}|{direction}".encode()
+class _Opened(NamedTuple):
+    """A decrypted message row. `readable` is False when its text could not be read: the
+    message then shows UNREADABLE_TEXT, and never matches a search."""
+    message: Message
+    readable: bool
+
+
+def _message_data(m: Message) -> dict:
+    payload = base64.b64encode(m.payload).decode("ascii") if m.payload is not None else None
+    return {"ts": m.timestamp, "ip": m.ip, "port": m.port, "peer": m.peer or m.ip, "dir": m.direction,
+            "status": m.status or "success", "text": m.text, "payload": payload}
+
+
+def _message_from(row_id: int, data: dict) -> _Opened | None:
+    """The message an opened row holds (missing keys read as their defaults, a missing or
+    null text as unreadable, a bad payload as none); None when it has no time or sender."""
+    ts, ip = data.get("ts"), data.get("ip")
+    try:
+        port = int(data["port"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(ts, str) or not isinstance(ip, str):
+        return None
+    payload = data.get("payload")
+    try:
+        raw = base64.b64decode(payload, validate=True) if payload is not None else None
+    except (TypeError, ValueError):  # ValueError covers bad base64
+        raw = None
+    text = data.get("text")
+    readable = isinstance(text, str)
+    direction: Literal["in", "out"] = "out" if data.get("dir") == "out" else "in"
+    message = Message(ts, ip, port, text if readable else UNREADABLE_TEXT, direction,
+                      str(data.get("status") or "success"), row_id, raw, str(data.get("peer") or ip))
+    return _Opened(message, readable)
 
 
 def set_aside_v1(db_path: Path) -> Path | None:
@@ -153,6 +181,9 @@ def set_aside_v1(db_path: Path) -> Path | None:
 class ChatStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
+        # Moves on whenever message rows change in place or go, so view_version changes even
+        # when the newest id and the row count come out the same.
+        self._generation = 0
         self.vault = None
 
     @property
@@ -165,6 +196,8 @@ class ChatStore:
         self._vault = vault
         self._rows: RowCipher | None = RowCipher(vault) if vault is not None else None
         self._contacts: list[Connection] | None = None
+        self._message_cache: OrderedDict[int, _Opened | None] = OrderedDict()
+        self._generation += 1  # what can be read may have changed
 
     def _cipher(self) -> RowCipher:
         if self._rows is None:
@@ -186,34 +219,6 @@ class ChatStore:
     def init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
-            if "peer" not in {r[1] for r in conn.execute("PRAGMA table_info(messages)")}:
-                conn.execute("ALTER TABLE messages ADD COLUMN peer TEXT")
-            conn.execute("UPDATE messages SET peer = ip WHERE peer IS NULL")
-            conn.execute("CREATE INDEX IF NOT EXISTS messages_peer ON messages (peer)")
-
-    # Encryption helpers
-    def _enc(self, plaintext: str | bytes, aad: bytes) -> str:
-        if self.vault is None:
-            raise RuntimeError("database is locked")
-        return self.vault.encrypt(plaintext, aad)
-
-    def _dec(self, field: str | None, aad: bytes) -> bytes | None:
-        """Plaintext bytes, or None when the field is empty, locked or unreadable."""
-        if not field or self.vault is None:
-            return None
-        try:
-            return self.vault.decrypt(field, aad)
-        except DecryptionError:
-            return None
-
-    def _dec_text(self, field: str | None, aad: bytes) -> str | None:
-        data = self._dec(field, aad)
-        if data is None:
-            return None
-        try:
-            return data.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
 
     # Sealed contact rows: a write finds the row by fingerprint, inserts (fp, '') to get an id
     # when it is new, then seals the blob under that id, all in one transaction.
@@ -283,13 +288,54 @@ class ChatStore:
         conn.execute(f"INSERT OR IGNORE INTO {_SEEN} (fp, data) VALUES (?, ?)",
                      (fp, rows.seal(_SEEN, 0, fp, {"at": at})))
 
-    def _to_message(self, row: tuple) -> Message:
-        id_, ts, ip, port, text, status, direction, payload, peer = row
-        port = int(port)
-        shown = self._dec_text(text, _msg_aad("message", ts, ip, port, direction)) if text else ""
-        raw = self._dec(payload, _msg_aad("payload", ts, ip, port, direction)) if payload else None
-        return Message(ts, ip, port, UNREADABLE_TEXT if shown is None else shown, direction,
-                       status or "success", id_, raw, peer or ip)
+    # Sealed message rows: peer_fp is the fingerprint of the peer the message is filed under.
+    @staticmethod
+    def _peer_fp(rows: RowCipher, peer: str) -> str:
+        return rows.fingerprint("peer", peer)
+
+    def _peer_where(self, rows: RowCipher, peer: str | None) -> tuple[str, tuple[str, ...]]:
+        return ("WHERE peer_fp = ?", (self._peer_fp(rows, peer),)) if peer is not None else ("", ())
+
+    def _open_message(self, rows: RowCipher, row_id: int, fp: str, blob: str | None) -> _Opened | None:
+        """The message a row holds, decrypted once and then kept by id until the row changes
+        or the vault does; None when it won't open."""
+        cache = self._message_cache
+        if row_id in cache:
+            cache.move_to_end(row_id)
+            return cache[row_id]
+        data = rows.open(_MESSAGES, row_id, fp, blob)
+        opened = _message_from(row_id, data) if data is not None else None
+        cache[row_id] = opened
+        if len(cache) > MESSAGE_CACHE_SIZE:
+            cache.popitem(last=False)
+        return opened
+
+    def _open_messages(self, rows: RowCipher, found: Iterable[tuple[int, str, str]]) -> Iterator[_Opened]:
+        """The messages of these (id, peer_fp, data) rows in the same order, skipping rows
+        that won't open."""
+        for row_id, fp, blob in found:
+            opened = self._open_message(rows, row_id, fp, blob)
+            if opened is not None:
+                yield opened
+
+    def _find_message(self, conn: sqlite3.Connection, rows: RowCipher, msg_id: int) -> _Opened | None:
+        row = conn.execute(f"SELECT peer_fp, data FROM {_MESSAGES} WHERE id = ?", (msg_id,)).fetchone()
+        return self._open_message(rows, msg_id, row[0], row[1]) if row is not None else None
+
+    @contextmanager
+    def _message_write(self) -> Iterator[tuple[sqlite3.Connection, RowCipher, list[int]]]:
+        """A transaction that changes or deletes message rows. The ids the caller adds to the
+        list leave the cache afterwards, and the generation moves on."""
+        rows = self._cipher()
+        changed: list[int] = []
+        try:
+            with self._connect() as conn:
+                yield conn, rows, changed
+        finally:
+            if changed:
+                for row_id in changed:
+                    self._message_cache.pop(row_id, None)
+                self._generation += 1
 
     # Connections
     def connections(self) -> list[Connection]:
@@ -346,104 +392,108 @@ class ChatStore:
 
     # Messages
     def save_message(self, msg: Message) -> int:
-        text = self._enc(msg.text, _msg_aad("message", msg.timestamp, msg.ip, msg.port, msg.direction))
-        payload = None
-        if msg.payload is not None:
-            payload = self._enc(
-                msg.payload, _msg_aad("payload", msg.timestamp, msg.ip, msg.port, msg.direction))
+        """Save a message (filed under its peer, or its ip when that is empty); returns its id.
+        Like a contact write: insert (peer_fp, '') for the id, then seal the blob under it."""
+        rows = self._cipher()
+        fp = self._peer_fp(rows, msg.peer or msg.ip)
         with self._connect() as conn:
-            cur = conn.execute(
-                "INSERT INTO messages (timestamp, ip, port, message, delivery_status, direction, payload, "
-                "peer) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (msg.timestamp, msg.ip, msg.port, text, msg.status, msg.direction, payload,
-                 msg.peer or msg.ip),
-            )
-            return int(cur.lastrowid)
+            cur = conn.execute(f"INSERT INTO {_MESSAGES} (peer_fp, data) VALUES (?, '')", (fp,))
+            row_id = int(cur.lastrowid)
+            conn.execute(f"UPDATE {_MESSAGES} SET data = ? WHERE id = ?",
+                         (rows.seal(_MESSAGES, row_id, fp, _message_data(msg)), row_id))
+        self._message_cache.pop(row_id, None)  # ids come back once the newest row is deleted
+        return row_id
 
     def messages(self, peer: str | None = None, limit: int = 100) -> list[Message]:
-        """The newest `limit` messages (optionally for one peer), oldest first."""
-        where, args = ("WHERE peer = ?", (peer,)) if peer is not None else ("", ())
+        """The newest `limit` messages in save order (optionally for one peer), oldest first;
+        [] while locked. A row that won't open is skipped."""
+        rows = self._rows
+        if rows is None:
+            return []
+        where, args = self._peer_where(rows, peer)
         with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT {_MSG_COLS} FROM messages {where} ORDER BY timestamp DESC, id DESC LIMIT ?",
-                (*args, limit),
-            ).fetchall()
-        return [self._to_message(r) for r in reversed(rows)]
+            found = conn.execute(
+                f"SELECT id, peer_fp, data FROM {_MESSAGES} {where} ORDER BY id DESC LIMIT ?",
+                (*args, limit)).fetchall()
+        return [opened.message for opened in self._open_messages(rows, reversed(found))]
 
     def search_messages(self, needle: str, peer: str | None = None,
                         limit: int = LOG_SEARCH_LIMIT) -> tuple[list[Message], int]:
         """The newest `limit` messages (oldest first) of the view whose decrypted text contains
-        `needle` (case-insensitive), and the total number of matches."""
+        `needle` (case-insensitive), and the total number of matches; nothing while locked."""
+        rows = self._rows
         needle = needle.strip().casefold()
-        if not needle:
+        if rows is None or not needle:
             return [], 0
-        where, args = ("WHERE peer = ?", (peer,)) if peer is not None else ("", ())
+        where, args = self._peer_where(rows, peer)
         found: list[Message] = []
         total = 0
         with self._connect() as conn:
-            cur = conn.execute(
-                f"SELECT {_MSG_COLS} FROM messages {where} ORDER BY timestamp DESC, id DESC", args)
-            for row in cur:
-                id_, ts, ip, port, text, status, direction, _payload, row_peer = row
-                if status == "undecrypted" or not text:
+            cur = conn.execute(f"SELECT id, peer_fp, data FROM {_MESSAGES} {where} ORDER BY id DESC", args)
+            for opened in self._open_messages(rows, cur):
+                m = opened.message
+                # Unreadable text never matches (not even the placeholder), nor an undecrypted frame.
+                if not opened.readable or m.status == "undecrypted" or needle not in m.text.casefold():
                     continue
-                port = int(port)
-                shown = self._dec_text(text, _msg_aad("message", ts, ip, port, direction))
-                if shown is None or needle not in shown.casefold():
-                    continue  # unreadable text never matches (not even the placeholder)
                 total += 1
                 if len(found) < limit:
-                    found.append(Message(ts, ip, port, shown, direction, status or "success", id_,
-                                         None, row_peer or ip))
+                    found.append(replace(m, payload=None))
         found.reverse()
         return found, total
 
     def view_version(self, peer: str | None) -> tuple[int, int, int]:
-        """(newest id, row count, undecrypted count) of the view; changes whenever a row is added,
-        deleted or resolved (an undecrypted row becoming readable)."""
-        where, args = ("WHERE peer = ?", (peer,)) if peer is not None else ("", ())
+        """(newest id, row count, generation) of the view; changes whenever a row is added,
+        changed (resolved) or deleted."""
+        rows = self._rows
+        if rows is None:
+            return 0, 0, self._generation
+        where, args = self._peer_where(rows, peer)
         with self._connect() as conn:
-            top, count, undec = conn.execute(
-                "SELECT COALESCE(MAX(id), 0), COUNT(*), "
-                f"COALESCE(SUM(delivery_status = 'undecrypted'), 0) FROM messages {where}",
-                args).fetchone()
-        return int(top), int(count), int(undec)
+            top, count = conn.execute(
+                f"SELECT COALESCE(MAX(id), 0), COUNT(*) FROM {_MESSAGES} {where}", args).fetchone()
+        return int(top), int(count), self._generation
 
     def undecrypted_messages(self, peers: list[str]) -> list[Message]:
-        """Undecrypted messages whose peer is any of `peers`."""
-        if not peers:
+        """Undecrypted messages whose peer is any of `peers`, in save order; [] while locked."""
+        rows = self._rows
+        if rows is None or not peers:
             return []
         marks = ", ".join("?" * len(peers))
         with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT {_MSG_COLS} FROM messages WHERE peer IN ({marks}) "
-                "AND delivery_status = 'undecrypted' ORDER BY timestamp, id", tuple(peers)).fetchall()
-        return [self._to_message(r) for r in rows]
+            found = conn.execute(
+                f"SELECT id, peer_fp, data FROM {_MESSAGES} WHERE peer_fp IN ({marks}) ORDER BY id",
+                tuple(self._peer_fp(rows, p) for p in peers)).fetchall()
+        return [o.message for o in self._open_messages(rows, found) if o.message.status == "undecrypted"]
 
     def resolve_message(self, msg_id: int, text: str, port: int, peer: str) -> None:
         """Store the decrypted text of an undecrypted message that came from `port`,
         and file it under `peer` (any other row is left as it is)."""
-        with self._connect() as conn:
-            row = conn.execute("SELECT timestamp, ip, direction FROM messages "
-                               "WHERE id = ? AND delivery_status = 'undecrypted'", (msg_id,)).fetchone()
-            if row is None:
+        with self._message_write() as (conn, rows, changed):
+            current = self._find_message(conn, rows, msg_id)
+            if current is None or current.message.status != "undecrypted":
                 return
-            ts, ip, direction = row
-            conn.execute(
-                "UPDATE messages SET port = ?, peer = ?, message = ?, delivery_status = 'success', "
-                "payload = NULL "
-                "WHERE id = ? AND delivery_status = 'undecrypted'",
-                (port, peer, self._enc(text, _msg_aad("message", ts, ip, port, direction)), msg_id))
+            resolved = replace(current.message, port=port, peer=peer, text=text, status="success",
+                               payload=None)
+            fp = self._peer_fp(rows, peer)
+            conn.execute(f"UPDATE {_MESSAGES} SET peer_fp = ?, data = ? WHERE id = ?",
+                         (fp, rows.seal(_MESSAGES, msg_id, fp, _message_data(resolved)), msg_id))
+            changed.append(msg_id)
 
     def delete_message(self, msg_id: int) -> None:
         """Delete one undecrypted message (a replay found on retry); any other row is kept."""
-        with self._connect() as conn:
-            conn.execute("DELETE FROM messages WHERE id = ? AND delivery_status = 'undecrypted'", (msg_id,))
+        with self._message_write() as (conn, rows, changed):
+            current = self._find_message(conn, rows, msg_id)
+            if current is not None and current.message.status == "undecrypted":
+                conn.execute(f"DELETE FROM {_MESSAGES} WHERE id = ?", (msg_id,))
+                changed.append(msg_id)
 
     def delete_messages_for_peer(self, peer: str) -> int:
-        with self._connect() as conn:
-            return conn.execute("DELETE FROM messages WHERE peer = ?", (peer,)).rowcount
+        with self._message_write() as (conn, rows, changed):
+            fp = self._peer_fp(rows, peer)
+            found = conn.execute(f"SELECT id FROM {_MESSAGES} WHERE peer_fp = ?", (fp,)).fetchall()
+            changed.extend(row_id for (row_id,) in found)
+            conn.execute(f"DELETE FROM {_MESSAGES} WHERE peer_fp = ?", (fp,))
+        return len(changed)
 
     # Seen ids (replay protection)
     def is_seen(self, msg_id: str) -> bool:
@@ -484,11 +534,11 @@ class ChatStore:
         failure to scrub the file afterwards raises ResetScrubError."""
         with self._connect() as conn:
             conn.execute("PRAGMA secure_delete = ON")
-            conn.execute("DELETE FROM messages")
+            conn.execute(f"DELETE FROM {_MESSAGES}")
             conn.execute(f"DELETE FROM {_SEEN}")
             conn.execute(f"DELETE FROM {_CONTACTS}")
             conn.execute("DELETE FROM settings WHERE key = ?", (DB_KEY_SETTING,))
-        self.vault = None  # also drops the cached contacts
+        self.vault = None  # also drops the cached contacts and messages
         try:
             self._vacuum()
         except Exception as e:  # e.g. a full disk: VACUUM needs room for a copy

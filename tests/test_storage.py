@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 from conftest import TEST_PW
 
-from chatter import config
+from chatter import config, storage
 from chatter.rows import RowCipher
 from chatter.storage import (
     LOG_SEARCH_LIMIT,
@@ -39,6 +39,23 @@ def reseal_contact(store, key, **changes):
     raw(store, "UPDATE connections2 SET data = ? WHERE id = ?", rows.seal("connections2", row_id, fp, data),
         row_id)
     store.vault = store.vault  # drop the store's cached contacts: the file changed under it
+
+
+def message_blob(store, msg_id):
+    """What one message row's sealed blob holds, read behind the store's back."""
+    rows = RowCipher(store.vault)
+    [(fp, blob)] = raw(store, "SELECT peer_fp, data FROM messages2 WHERE id = ?", msg_id)
+    return rows.open("messages2", msg_id, fp, blob)
+
+
+def reseal_message(store, msg_id, **changes):
+    """Rewrite one message's sealed row behind the store's back, with `changes` applied."""
+    rows = RowCipher(store.vault)
+    [(fp, blob)] = raw(store, "SELECT peer_fp, data FROM messages2 WHERE id = ?", msg_id)
+    data = rows.open("messages2", msg_id, fp, blob) | changes
+    raw(store, "UPDATE messages2 SET data = ? WHERE id = ?", rows.seal("messages2", msg_id, fp, data),
+        msg_id)
+    store.vault = store.vault  # drop the store's cached messages: the file changed under it
 
 
 def test_save_and_list_connections(store):
@@ -128,9 +145,83 @@ def test_sensitive_columns_encrypted_on_disk(store):
     store.save_message(msg("1.2.3.4", 6443, "secret text", "2026-01-01 00:00:01"))
     [(fp, data)] = raw(store, "SELECT fp, data FROM connections2")
     assert data.startswith("r1:") and len(fp) == 32
-    [(message, ip, ts)] = raw(store, "SELECT message, ip, timestamp FROM messages")
-    assert message.startswith("e1:")
-    assert (ip, ts) == ("1.2.3.4", "2026-01-01 00:00:01")
+    [(peer_fp, data)] = raw(store, "SELECT peer_fp, data FROM messages2")
+    assert data.startswith("r1:") and len(peer_fp) == 32
+
+
+def test_messages_not_readable_on_disk(store):
+    store.save_message(Message("2026-03-04 05:06:07", "10.9.8.7", 6443, "hello alice", "in",
+                               peer="carl.example.net"))
+    store.save_message(Message("2026-03-04 05:06:08", "10.9.8.7", 6443, "reply bob", "out",
+                               peer="carl.example.net"))
+    store.save_message(Message("2026-03-04 05:06:09", "10.9.8.7", 51000, "", "in", "undecrypted",
+                               payload=b"FRAME-BYTES"))
+    raw(store, "VACUUM")
+    data = store.db_path.read_bytes()
+    for text in ("10.9.8.7", "carl.example.net", "2026-03-04", "05:06", "hello alice", "reply bob",
+                 "FRAME-BYTES"):
+        assert text.encode() not in data, text
+    shown = [(m.timestamp, m.ip, m.port, m.peer, m.text, m.direction, m.status, m.payload)
+             for m in store.messages()]
+    assert shown == [
+        ("2026-03-04 05:06:07", "10.9.8.7", 6443, "carl.example.net", "hello alice", "in", "success", None),
+        ("2026-03-04 05:06:08", "10.9.8.7", 6443, "carl.example.net", "reply bob", "out", "success", None),
+        ("2026-03-04 05:06:09", "10.9.8.7", 51000, "10.9.8.7", "", "in", "undecrypted", b"FRAME-BYTES")]
+
+
+def test_messages_in_save_order(store):
+    store.save_message(msg("1.1.1.1", 1, "saved first", "2026-01-01 00:00:05"))
+    store.save_message(msg("1.1.1.1", 1, "saved second", "2026-01-01 00:00:01"))
+    assert [m.text for m in store.messages()] == ["saved first", "saved second"]
+    assert [m.text for m in store.messages(peer="1.1.1.1", limit=1)] == ["saved second"]
+    found, total = store.search_messages("saved")
+    assert [m.text for m in found] == ["saved first", "saved second"] and total == 2
+
+
+def test_messages_not_redecrypted_every_poll(store, monkeypatch):
+    _fill(store, 100)
+    opened = []
+    real_open = RowCipher.open
+
+    def spy(self, table, row_id, fp, blob):
+        opened.append(table)
+        return real_open(self, table, row_id, fp, blob)
+
+    monkeypatch.setattr(RowCipher, "open", spy)
+    assert len(store.messages(limit=100)) == 100
+    assert opened == ["messages2"] * 100
+    opened.clear()
+    assert len(store.messages(limit=100)) == 100
+    assert opened == []  # all from the cache
+    store.save_message(msg("1.1.1.1", 1, "new one", "2026-01-01 00:59:59"))
+    assert store.messages(limit=100)[-1].text == "new one"
+    assert opened == ["messages2"]
+
+
+def test_message_cache_is_bounded(store, monkeypatch):
+    monkeypatch.setattr(storage, "MESSAGE_CACHE_SIZE", 3)
+    _fill(store, 5)
+    store.messages()
+    assert len(store._message_cache) == 3
+
+
+def test_message_blob_bound_to_its_row(store):
+    first = store.save_message(msg("1.1.1.1", 1, "first", "2026-01-01 00:00:01"))
+    second = store.save_message(msg("2.2.2.2", 1, "second", "2026-01-01 00:00:02"))
+    third = store.save_message(msg("1.1.1.1", 1, "third", "2026-01-01 00:00:03"))
+    [(blob,)] = raw(store, "SELECT data FROM messages2 WHERE id = ?", first)
+    raw(store, "UPDATE messages2 SET data = ? WHERE id = ?", blob, second)  # same table, other row
+    [(fp,)] = raw(store, "SELECT peer_fp FROM messages2 WHERE id = ?", second)
+    raw(store, "UPDATE messages2 SET peer_fp = ? WHERE id = ?", fp, third)  # filed under another peer
+    store.save_connection("3.3.3.3", 1, "#FF7B72")
+    [(contact,)] = raw(store, "SELECT data FROM connections2")
+    fourth = store.save_message(msg("1.1.1.1", 1, "fourth", "2026-01-01 00:00:04"))
+    raw(store, "UPDATE messages2 SET data = ? WHERE id = ?", contact, fourth)  # other table
+    store.vault = store.vault  # drop the cache: the file changed under the store
+    assert [m.text for m in store.messages()] == ["first"]
+    assert store.messages(peer="2.2.2.2") == []
+    assert store.search_messages("first") == ([store.messages()[0]], 1)
+    assert store.search_messages("third") == ([], 0)
 
 
 def test_contacts_not_readable_on_disk(store):
@@ -192,16 +283,23 @@ def test_legacy_key_kept_as_saved(store):
 def test_locked_store_reads_blank_and_refuses_writes(store):
     store.save_connection("1.2.3.4", 6443, "#FF7B72", "Bob")
     store.set_password("1.2.3.4", 6443, "hunter2-hunter2")
-    store.save_message(msg("1.2.3.4", 6443, "secret", "2026-01-01 00:00:01"))
+    mid = store.save_message(msg("1.2.3.4", 6443, "secret", "2026-01-01 00:00:01"))
     store.add_seen("a", "2026-01-01 00:00:00")
     assert len(store.connections()) == 1  # cached while open
+    assert len(store.messages()) == 1
     vault = store.vault
     store.vault = None
     assert store.connections() == [] and store.connection_names() == {} and store.connection_colors() == {}
     assert store.endpoint("1.2.3.4:6443") is None and store.key_for_peer("1.2.3.4") is None
     assert not store.is_seen("a")
-    assert [m.text for m in store.messages()] == ["[unreadable]"]
+    assert store.messages() == [] and store.messages(peer="1.2.3.4") == []
+    assert store.search_messages("secret") == ([], 0)
+    assert store.undecrypted_messages(["1.2.3.4"]) == []
+    assert store.view_version(None)[:2] == (0, 0)
     writes = [
+        lambda: store.resolve_message(mid, "x", 1, "1.2.3.4"),
+        lambda: store.delete_message(mid),
+        lambda: store.delete_messages_for_peer("1.2.3.4"),
         lambda: store.save_message(msg("1.2.3.4", 6443, "x", "2026-01-01 00:00:02")),
         lambda: store.save_connection("1.2.3.4", 6443, "#000000"),
         lambda: store.set_nickname("1.2.3.4", 6443, "Zed"),
@@ -218,6 +316,7 @@ def test_locked_store_reads_blank_and_refuses_writes(store):
     [conn] = store.connections()
     assert (conn.color, conn.nickname, conn.password) == ("#FF7B72", "Bob", "hunter2-hunter2")
     assert store.is_seen("a") and not store.is_seen("b")
+    assert [m.text for m in store.messages()] == ["secret"]
 
 
 def test_set_password_moves_current_to_old_and_new_salt(store):
@@ -281,7 +380,7 @@ def test_undecrypted_roundtrip_and_resolve(store):
     resolved = store.messages(peer="9.9.9.9")[0]
     assert (resolved.text, resolved.port, resolved.status, resolved.payload) == (
         "now readable", 6000, "success", None)
-    assert raw(store, "SELECT payload FROM messages WHERE id = ?", mid) == [(None,)]
+    assert message_blob(store, mid)["payload"] is None
 
 
 def test_delete_message_only_deletes_undecrypted_rows(store):
@@ -325,6 +424,7 @@ def test_reset_removes_contacts_keeps_settings(store):
     assert store.get_setting("theme") == "dark"
     assert raw(store, "SELECT COUNT(*) FROM connections2") == [(0,)]
     assert raw(store, "SELECT COUNT(*) FROM seen2") == [(0,)]
+    assert raw(store, "SELECT COUNT(*) FROM messages2") == [(0,)]
     store.vault, setting = Vault.create(TEST_PW)
     store.set_setting(DB_KEY_SETTING, setting)
     assert store.connections() == [] and store.messages() == [] and not store.is_seen("a")
@@ -342,7 +442,7 @@ def test_reset_vacuum_failure_still_closes_the_vault(store, monkeypatch):
         store.reset_encrypted_data()
     assert store.vault is None  # the data key's wrapped copy is gone: nothing saved under it
     assert store.get_setting(DB_KEY_SETTING) is None
-    assert raw(store, "SELECT COUNT(*) FROM messages") == [(0,)]
+    assert raw(store, "SELECT COUNT(*) FROM messages2") == [(0,)]
 
 
 def test_reset_failing_before_commit_keeps_everything(store, monkeypatch):
@@ -427,7 +527,7 @@ def test_set_aside_v1_leaves_v2_databases(tmp_path, store):
 
 def test_reset_scrubs_old_ciphertext_from_the_file(store):
     store.save_message(msg("1.2.3.4", 1, "secret", "2026-01-01 00:00:01"))
-    [(cipher,)] = raw(store, "SELECT message FROM messages")
+    [(cipher,)] = raw(store, "SELECT data FROM messages2")
     [(wrapped,)] = raw(store, "SELECT value FROM settings WHERE key = ?", DB_KEY_SETTING)
     assert cipher.encode() in store.db_path.read_bytes()
     store.reset_encrypted_data()
@@ -435,27 +535,24 @@ def test_reset_scrubs_old_ciphertext_from_the_file(store):
     assert cipher.encode() not in data and wrapped.encode() not in data
 
 
-def test_upgrade_fills_peer_from_ip(tmp_path):
-    from chatter.storage import ChatStore
+def test_init_schema_leaves_old_messages_table_alone(tmp_path):
+    """The old table is converted at unlock (its NULL peers too), never by init_schema."""
     path = tmp_path / "old.db"
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, ip TEXT, "
                "port INTEGER, message TEXT, delivery_status TEXT DEFAULT 'success', "
                "direction TEXT NOT NULL DEFAULT 'in', payload TEXT)")
-    for i, ip in enumerate(["1.1.1.1", "2.2.2.2", "1.1.1.1"]):
-        db.execute("INSERT INTO messages (timestamp, ip, port, message, direction) "
-                   "VALUES (?, ?, 5, 'x', 'in')",
-                   (f"2026-01-01 00:00:0{i}", ip))
+    db.execute("INSERT INTO messages (timestamp, ip, port, message) VALUES ('t', '1.1.1.1', 5, 'x')")
     db.commit()
     db.close()
     s = ChatStore(path)
     s.init_schema()
     s.init_schema()  # idempotent
-    assert raw(s, "SELECT COUNT(*) FROM messages WHERE peer = ip") == [(3,)]
-    assert len(s.messages(peer="1.1.1.1")) == 2
-    assert len(s.messages(peer="2.2.2.2")) == 1
-    assert s.delete_messages_for_peer("1.1.1.1") == 2
-    assert [m.ip for m in s.messages()] == ["2.2.2.2"]
+    assert [r[1] for r in raw(s, "PRAGMA table_info(messages)")] == [
+        "id", "timestamp", "ip", "port", "message", "delivery_status", "direction", "payload"]
+    assert raw(s, "SELECT COUNT(*) FROM messages2") == [(0,)]
+    assert raw(s, "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages2'") == [
+        ("messages2_peer",)]
 
 
 def test_peer_defaults_to_ip_and_can_differ(store):
@@ -528,31 +625,60 @@ def test_view_version_changes_on_insert_and_delete(store):
     a = store.save_message(msg("1.1.1.1", 1, "a", "2026-01-01 00:00:01"))
     store.save_message(msg("2.2.2.2", 1, "b", "2026-01-01 00:00:02"))
     both, one = store.view_version(None), store.view_version("1.1.1.1")
-    assert empty != both and one != both and one == (a, 1, 0)
+    assert empty != both and one != both and one[:2] == (a, 1)
     store.save_message(msg("2.2.2.2", 1, "c", "2026-01-01 00:00:03"))
     assert store.view_version("1.1.1.1") == one and store.view_version(None) != both
     store.delete_messages_for_peer("1.1.1.1")
-    assert store.view_version("1.1.1.1") == (0, 0, 0)
+    assert store.view_version("1.1.1.1")[:2] == (0, 0)
 
 
 def test_search_never_matches_unreadable_rows(store):
     store.save_message(msg("1.1.1.1", 1, "first secret", "2026-01-01 00:00:01"))
-    store.save_message(msg("1.1.1.1", 1, "second visible", "2026-01-01 00:00:02"))
-    [(blob,)] = raw(store, "SELECT message FROM messages WHERE timestamp = '2026-01-01 00:00:01'")
-    raw(store, "UPDATE messages SET message = ? WHERE timestamp = '2026-01-01 00:00:02'", blob)
-    assert [m.text for m in store.messages()][1] == "[unreadable]"
-    assert store.search_messages("unreadable") == ([], 0)
-    assert store.search_messages("readable") == ([], 0)
+    second = store.save_message(msg("1.1.1.1", 1, "second visible", "2026-01-01 00:00:02"))
+    store.save_message(msg("1.1.1.1", 1, "[unreadable] typed by hand", "2026-01-01 00:00:03"))
+    reseal_message(store, second, text=None)
+    third = store.save_message(msg("1.1.1.1", 1, "third", "2026-01-01 00:00:04"))
+    reseal_message(store, third, text=None, payload="not base64!")  # a bad payload alone reads as none
+    assert [(m.text, m.payload) for m in store.messages()] == [
+        ("first secret", None), ("[unreadable]", None), ("[unreadable] typed by hand", None),
+        ("[unreadable]", None)]
+    found, total = store.search_messages("unreadable")
+    assert [m.text for m in found] == ["[unreadable] typed by hand"] and total == 1
     assert store.search_messages("visible") == ([], 0)
     found, total = store.search_messages("secret")
     assert [m.text for m in found] == ["first secret"] and total == 1
     assert found[0].payload is None
 
 
-def test_view_version_changes_on_resolve(store):
+def test_message_blob_keys_read_as_defaults(store):
+    mid = store.save_message(msg("1.1.1.1", 1, "x", "2026-01-01 00:00:01", "out"))
+    rows = RowCipher(store.vault)
+    [(fp,)] = raw(store, "SELECT peer_fp FROM messages2")
+    raw(store, "UPDATE messages2 SET data = ?",
+        rows.seal("messages2", mid, fp, {"ts": "2026-01-01 00:00:01", "ip": "1.1.1.1", "port": 1}))
+    no_time = store.save_message(msg("1.1.1.1", 1, "y", "2026-01-01 00:00:02"))
+    reseal_message(store, no_time, ts=None)
+    [m] = store.messages()  # a row with no time is skipped
+    assert (m.id, m.timestamp, m.ip, m.port, m.peer, m.direction, m.status, m.text, m.payload) == (
+        mid, "2026-01-01 00:00:01", "1.1.1.1", 1, "1.1.1.1", "in", "success", "[unreadable]", None)
+
+
+def test_view_version_changes_on_resolve_and_delete(store):
     mid = store.save_message(Message("2026-01-01 00:00:01", "9.9.9.9", 5, "", "in", "undecrypted",
                                      payload=b"PCE2junk"))
     before = store.view_version(None)
-    assert before == (mid, 1, 1)
+    assert before[:2] == (mid, 1)
     store.resolve_message(mid, "now readable", 6000, "9.9.9.9")
-    assert store.view_version(None) == (mid, 1, 0) != before
+    resolved = store.view_version(None)
+    assert resolved[:2] == (mid, 1) and resolved != before
+    store.resolve_message(mid, "again", 6000, "9.9.9.9")  # not undecrypted now: nothing changes
+    assert store.view_version(None) == resolved
+    bad = store.save_message(Message("2026-01-01 00:00:02", "9.9.9.9", 5, "", "in", "undecrypted",
+                                     payload=b"PCE2junk"))
+    before = store.view_version(None)
+    store.delete_message(bad)
+    again = store.save_message(msg("9.9.9.9", 5, "new", "2026-01-01 00:00:03"))
+    assert again == bad  # the newest id is used again: the count and top id alone would not change
+    after = store.view_version(None)
+    assert after[:2] == before[:2] and after != before
+    assert [m.text for m in store.messages()] == ["now readable", "new"]
