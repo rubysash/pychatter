@@ -1,4 +1,4 @@
-"""Lock and biohazard icons drawn as transparent RGBA images, and a PhotoImage cache."""
+"""Lock, biohazard and magnifier icons drawn as transparent RGBA images, and a PhotoImage cache."""
 import tkinter as tk
 from typing import Literal
 
@@ -8,7 +8,7 @@ SCALE = 4  # draw at 4x, then downsample for smooth edges
 UNITS = 16  # the badge's canvas is 16 units square
 CLEAR = (0, 0, 0, 0)
 
-Kind = Literal["lock", "biohazard", "blank"]
+Kind = Literal["lock", "biohazard", "magnifier", "blank"]
 
 
 def blank_image(size: int) -> Image.Image:
@@ -56,6 +56,15 @@ def biohazard_image(color: str, size: int) -> Image.Image:
     return _finish(img, size, color)
 
 
+def magnifier_image(color: str, size: int) -> Image.Image:
+    """A magnifying glass: a ring and a diagonal handle to the bottom-right."""
+    img, d, k = _canvas(size)
+    w = max(1, round(2 * k))
+    d.ellipse((2 * k, 2 * k, 11 * k, 11 * k), outline=color, width=w)
+    d.line((10 * k, 10 * k, 14 * k, 14 * k), fill=color, width=max(1, round(2.4 * k)))
+    return _finish(img, size, color)
+
+
 class IconCache:
     """One PhotoImage per (kind, color, size, pad). Tk drops an image when its Python
     object is collected, so the cache keeps every reference alive."""
@@ -73,6 +82,8 @@ class IconCache:
                 img = lock_image(color, size)
             elif kind == "biohazard":
                 img = biohazard_image(color, size)
+            elif kind == "magnifier":
+                img = magnifier_image(color, size)
             else:
                 img = blank_image(size)
             if pad:

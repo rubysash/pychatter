@@ -3,7 +3,7 @@ from collections import Counter
 
 import pytest
 
-from chatter.icons import IconCache, biohazard_image, blank_image, lock_image
+from chatter.icons import IconCache, biohazard_image, blank_image, lock_image, magnifier_image
 
 
 @pytest.mark.parametrize("size", [12, 16, 24])
@@ -62,3 +62,26 @@ def test_every_visible_pixel_has_the_flat_colour(make, color):
     seen = [p for p in make(color, 17).getdata() if p[3] > 0]
     assert seen
     assert all(p[:3] == want for p in seen)
+
+
+@pytest.mark.parametrize("size", [12, 16, 24])
+def test_magnifier_size_corners_and_exact_color(size):
+    img = magnifier_image("#00FF00", size)
+    assert img.mode == "RGBA"
+    assert img.size == (size, size)
+    assert img.getpixel((0, 0))[3] == 0
+    opaque = {p for p in img.getdata() if p[3] == 255}
+    assert opaque == {(0, 255, 0, 255)}
+
+
+def test_magnifier_has_a_ring_and_a_handle():
+    img = magnifier_image("#00FF00", 32)
+    assert img.getpixel((13, 13))[3] == 0  # inside the ring
+    assert any(img.getpixel((x, y))[3] == 255 for x in range(16, 32) for y in range(16, 32))
+
+
+def test_icon_cache_magnifier_is_cached(tk_root):
+    cache = IconCache(tk_root)
+    first = cache.get("magnifier", "#112233", 16)
+    assert cache.get("magnifier", "#112233", 16) is first
+    assert len(cache) == 1

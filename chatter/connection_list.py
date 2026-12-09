@@ -71,7 +71,8 @@ class ConnectionList(ttk.Frame):
 
         search_row = ttk.Frame(self)
         search_row.grid(row=0, column=0, pady=(0, 4), sticky="ew")
-        ttk.Label(search_row, text="Search:").pack(side="left", padx=(0, 5))
+        self.search_icon = ttk.Label(search_row)
+        self.search_icon.pack(side="left")
         self.search = tk.StringVar(self)
         self.search_entry = ttk.Entry(search_row, textvariable=self.search)
         self.search_entry.pack(side="left", fill="x", expand=True)
@@ -190,6 +191,8 @@ class ConnectionList(ttk.Frame):
         style.layout(TREE_STYLE + ".Item", _without(style.layout("Treeview.Item"), "Treeitem.indicator"))
         self.tree.column("#0", width=30 * self.font.measure("0"))
         self._icons.clear()
+        photo = self._icons.get("magnifier", readable_on(p.fg, p.bg), self.icon_size(), ICON_GAP)
+        self.search_icon.configure(image=photo)
 
     def set_palette(self, palette: Palette) -> None:
         self.palette = palette

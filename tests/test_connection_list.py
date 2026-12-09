@@ -367,3 +367,27 @@ def test_gap_between_icon_and_name_same_on_every_row(tk_root):
         size = cl.icon_size()
         for item in ("all", A.key, B.key):
             assert _image_size(cl, item) == (size + ICON_GAP, size)
+
+
+def _labels(widget):
+    found = []
+    for child in widget.winfo_children():
+        if isinstance(child, ttk.Label):
+            found.append(child)
+        found += _labels(child)
+    return found
+
+
+def _icon_name(cl):
+    return str(cl.search_icon.cget("image")[0])
+
+
+def test_search_row_uses_a_magnifier_icon(tk_root):
+    cl = _make(tk_root)
+    assert not [w for w in _labels(cl) if str(w.cget("text")) == "Search:"]
+    before = _icon_name(cl)
+    assert cl.tk.call("image", "height", before) == cl.icon_size()
+    cl.set_palette(Palette("#FFFFFF", "#000000"))
+    assert _icon_name(cl) != before
+    cl.set_font_size(20)
+    assert cl.tk.call("image", "height", _icon_name(cl)) == cl.icon_size()
