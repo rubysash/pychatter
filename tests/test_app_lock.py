@@ -322,6 +322,7 @@ def test_unlocking_a_25_database_shows_the_notice(make_app, store):
 
 def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch):
     seed(store)
+    store.set_password("10.0.4.1", 7000, "Alice-Password-1")  # sends derive a key the reset must drop
     gate, wire_sent = threading.Event(), []
 
     def held_send(ip, port, data):  # the first send is in flight until the gate opens
@@ -343,6 +344,7 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     box.submit()  # still queued at the reset: never sent afterwards
     box._text.insert("1.0", "unsent draft")
     app.connection_list.search.set("Ali")  # the filter job is still pending
+    assert len(app.keyring._cache._keys) == 1  # the in-flight send's key
     app.lock.lock()
     app.lock._ask_reset = lambda: True
     assert app.lock.reset()
@@ -365,6 +367,7 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     assert app.badge.label.cget("text") == ALL_TEXT
     assert not app.keyring.has_unreadable("10.0.4.1:7000") and app.keyring._snapshot().by_key == {}
     assert app.keyring._snapshot().by_address == {}
+    assert len(app.keyring._cache._keys) == 0  # no old password or derived key left in memory
     new_pw = "Brand-New-Pass-9"
     assert app.lock.create_password(new_pw, new_pw) is None
     tk_root.update()

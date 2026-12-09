@@ -1768,6 +1768,9 @@ def default_port(monkeypatch):
 def test_erase_while_receiving(app, tk_root, default_port):
     key = format_key("10.0.7.1", 7000)
     app.add_connection("10.0.7.1", "7000", "Ann", CORAL)
+    set_password_via_dialog(app, key, SHARED_PW)
+    app.keyring.encode(key, "x")  # derives Ann's send key, as a send would
+    assert len(app.keyring._cache._keys) == 1
     app.store.save_message(Message("2026-01-01 00:00:00", "10.0.7.1", 7000, "old talk", "in"))
     app.resolver.remember(CARL, {"127.0.0.1"})
     backup = app.store.db_path.with_name("chat_app-v1-unencrypted.db")
@@ -1786,6 +1789,7 @@ def test_erase_while_receiving(app, tk_root, default_port):
     assert app.message_input._text.get("1.0", "end").strip() == ""
     assert app.target is None
     assert app.keyring.addresses_for(key) == [] and app.resolver.cached(CARL) == frozenset()
+    assert len(app.keyring._cache._keys) == 0  # no old password or key left in memory
     assert heading(app) == ALL_HEADING
     text = log_text(app)
     assert "Everything was erased." in text

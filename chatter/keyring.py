@@ -120,6 +120,14 @@ class KeyRing:
         with self._lock:
             self._snap = snap
 
+    def forget(self) -> None:
+        """Erase and reset: drop every connection and every key derived from a connection
+        password. New objects replace the old ones (a thread still using them finishes on
+        its own copy), so no old password or key stays reachable from here."""
+        with self._lock:
+            self._snap = _Snapshot({}, {}, {}, ())
+            self._cache = wire.KeyCache()
+
     def _snapshot(self) -> _Snapshot:
         with self._lock:
             return self._snap

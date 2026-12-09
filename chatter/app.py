@@ -491,7 +491,8 @@ class ChatApp:
         problems += delete_v1_backups(self.store.db_path)
         self.dialogs.close_all()  # they may show contacts that are gone
         self._search_cache = None
-        self.connections.reload()  # the empty list and key ring
+        self.keyring.forget()  # the old passwords and the keys derived from them
+        self.connections.reload()  # the empty list
         self.resolver.forget()
         self.message_input.forget()  # the draft, Up history and undo stack
         self.connection_list.clear_search()
@@ -748,7 +749,7 @@ class ChatApp:
         self.events.forget_sends()
         self._loaded = False
         self._search_cache = None
-        self.keyring.update([])
+        self.keyring.forget()  # the old passwords and the keys derived from them
         self.log_view.clear()
         self.connection_list.set_connections([])
         self._on_connections_reloaded([])

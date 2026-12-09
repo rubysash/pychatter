@@ -29,6 +29,19 @@ def test_encode_plain_vs_sealed():
     assert ring.encode("10.0.0.2:5000", "hi") == (b"hi", None)
 
 
+def test_forget_drops_connections_and_derived_keys():
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 5000, "pw")])
+    ring.encode("10.0.0.1:5000", "hi")
+    old_cache = ring._cache
+    assert len(old_cache._keys) == 1
+    ring.forget()
+    assert ring._cache is not old_cache and len(ring._cache._keys) == 0
+    assert ring.addresses_for("10.0.0.1:5000") == []
+    with pytest.raises(UnknownConnectionError):
+        ring.encode("10.0.0.1:5000", "hi")
+
+
 def test_decode_statuses():
     now = time.time()
     sender = KeyRing()
