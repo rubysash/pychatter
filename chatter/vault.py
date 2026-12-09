@@ -75,6 +75,9 @@ class Vault:
         wrapped = crypto.seal(crypto.derive_key(password, salt, n), self._key, _WRAP_AAD)
         return "$".join((_PREFIX, str(n), str(crypto.KDF_R), str(crypto.KDF_P), _b64(salt), _b64(wrapped)))
 
+    def subkey(self, info: bytes) -> bytes:
+        return crypto.hkdf(self._key, info)
+
     def encrypt(self, plaintext: str | bytes, aad: bytes) -> str:
         data = plaintext.encode("utf-8") if isinstance(plaintext, str) else plaintext
         return _FIELD_PREFIX + _b64(crypto.seal(self._key, data, aad))

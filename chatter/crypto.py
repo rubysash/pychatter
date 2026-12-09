@@ -5,7 +5,9 @@ import os
 import string
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 KDF_N = 2**15
 KDF_R = 8
@@ -38,6 +40,11 @@ def derive_key(password: str, salt: bytes, n: int | None = None) -> bytes:
         dklen=_KEY_LEN,
         maxmem=_MAXMEM,
     )
+
+
+def hkdf(key: bytes, info: bytes, length: int = _KEY_LEN) -> bytes:
+    """HKDF-SHA256 sub-key of `key`, separated by `info`."""
+    return HKDF(algorithm=hashes.SHA256(), length=length, salt=None, info=info).derive(key)
 
 
 def seal(key: bytes, plaintext: bytes, aad: bytes) -> bytes:

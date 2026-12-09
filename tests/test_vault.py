@@ -66,6 +66,15 @@ def test_setting_survives_kdf_n_change(monkeypatch):
     assert vault.wrap("Other-Pass-12!").split("$")[1] == str(2**11)
 
 
+def test_subkey_differs_from_data_key_and_per_label():
+    vault, _ = Vault.create("Correct-Horse-9")
+    a = vault.subkey(b"label-a")
+    assert len(a) == 32
+    assert a != vault._key
+    assert a != vault.subkey(b"label-b")
+    assert a == vault.subkey(b"label-a")
+
+
 def test_derive_key_n_override():
     salt = b"s" * 16
     assert crypto.derive_key("pw", salt, n=2**10) != crypto.derive_key("pw", salt, n=2**11)

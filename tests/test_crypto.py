@@ -39,6 +39,16 @@ def test_derive_key_deterministic_and_salted():
     assert a != derive_key("pw", b"2" * 16)
 
 
+def test_hkdf_deterministic_32_bytes_and_separated_by_info():
+    k = _key()
+    a = crypto.hkdf(k, b"one")
+    assert len(a) == 32
+    assert a == crypto.hkdf(k, b"one")
+    assert a != crypto.hkdf(k, b"two")
+    assert a != k
+    assert len(crypto.hkdf(k, b"one", 16)) == 16
+
+
 @pytest.mark.parametrize(
     ("password", "confirm", "expected"),
     [
