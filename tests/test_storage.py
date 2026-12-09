@@ -1,5 +1,6 @@
 import datetime
 import sqlite3
+from dataclasses import replace
 
 import pytest
 from conftest import TEST_PW
@@ -13,6 +14,7 @@ from chatter.storage import (
     MAX_AUTO_DELETE_DAYS,
     V1_NOTE_SETTING,
     ChatStore,
+    FileInfo,
     Message,
     ResetScrubError,
     set_aside_v1,
@@ -989,3 +991,133 @@ def test_delete_v1_backups(tmp_path, monkeypatch):
 
     monkeypatch.setattr(type(db), "unlink", in_use)
     assert storage.delete_v1_backups(db) == ["Couldn't delete chat_app-v1-unencrypted.db: in use"]
+
+
+# File rows
+def _file_msg(store, name="a.jpg", disk="", ts="2026-12-09 10:00:00", **kw):
+    """A saved incoming file row; with `disk`, a stored file of that name exists too."""
+    if disk:
+        store.files_dir.mkdir(exist_ok=True)
+        store.stored_path(disk).write_bytes(b"sealed")
+    info = FileInfo("f" * 32, name, 10, "0" * 64, disk=disk, key=b"k" * 32 if disk else None, **kw)
+    m = Message(ts, "10.0.0.2", 6443, name, "in", peer="10.0.0.2", file=info)
+    return store.save_message(m), info
+
+
+def test_file_message_roundtrip(store):
+    row_id, info = _file_msg(store, thumb=b"\xff\xd8thumb", state="done", reason="r", disk="d1",
+                             path="C:/x/a.jpg", mtime_ns=5, offered_at="2026-12-09 10:00:00")
+    got = store.message(row_id)
+    assert got.file == info and got.text == "a.jpg" and got.id == row_id
+    assert store.messages("10.0.0.2")[0].file == info
+    assert store.message(row_id + 1) is None
+
+
+def test_malformed_file_data_opens_without_file(store):
+    row_id, _ = _file_msg(store)
+    data = storage._message_data(store.message(row_id))
+    data["file"] = {"id": 5}
+    assert storage._message_from(row_id, data).message.file is None
+    data["file"] = "junk"
+    assert storage._message_from(row_id, data).message.file is None
+
+
+def test_search_matches_file_name(store):
+    row_id, _ = _file_msg(store)
+    found, total = store.search_messages("a.jp")
+    assert total == 1 and found[0].id == row_id
+
+
+def test_update_file_keeps_keep_and_text(store):
+    row_id, info = _file_msg(store)
+    store.set_keep(row_id, True)
+    updated = store.update_file(row_id, replace(info, state="done"))
+    assert updated.file.state == "done"
+    got = store.message(row_id)
+    assert got.keep is True and got.text == "a.jpg" and got.file.state == "done"
+
+
+def test_update_file_on_text_row_is_none(store):
+    row_id = store.save_message(msg("10.0.0.2", 6443, "hi", "2026-12-09 10:00:00"))
+    assert store.update_file(row_id, FileInfo("f" * 32, "a", 1, "0" * 64)) is None
+    assert store.update_file(row_id + 5, FileInfo("f" * 32, "a", 1, "0" * 64)) is None
+
+
+def test_file_messages_lists_only_files(store):
+    store.save_message(msg("10.0.0.2", 6443, "hi", "2026-12-09 10:00:00"))
+    first, _ = _file_msg(store, "a.jpg")
+    second, _ = _file_msg(store, "b.jpg")
+    assert [m.id for m in store.file_messages()] == [first, second]
+    assert store._message_cache == {}  # a pass over the table leaves the cache alone
+    store.vault = None
+    assert store.file_messages() == []
+
+
+def test_auto_file_counter_rolls_per_day(store):
+    store.save_connection("10.0.0.2", 6443, "#FF7B72")
+    store.note_auto_file("10.0.0.2", 6443, "2026-12-09")
+    store.note_auto_file("10.0.0.2", 6443, "2026-12-09")
+    assert store.connections()[0].auto_files_count == 2
+    store.note_auto_file("10.0.0.2", 6443, "2026-12-10")
+    c = store.connections()[0]
+    assert (c.auto_files_day, c.auto_files_count) == ("2026-12-10", 1)
+
+
+def test_counter_survives_set_password(store):
+    store.save_connection("10.0.0.2", 6443, "#FF7B72")
+    store.note_auto_file("10.0.0.2", 6443, "2026-12-09")
+    store.set_password("10.0.0.2", 6443, "Another-Password-1")
+    c = store.connections()[0]
+    assert (c.auto_files_day, c.auto_files_count) == ("2026-12-09", 1)
+
+
+def test_file_settings_defaults_and_bounds(store):
+    assert store.file_settings() == (200, 10)
+    store.set_file_settings(0, 0)
+    assert store.file_settings() == (0, 0)
+    with pytest.raises(ValueError):
+        store.set_file_settings(-1, 5)
+    with pytest.raises(ValueError):
+        store.set_file_settings(5, storage.MAX_DAILY_AUTO + 1)
+    assert store.file_settings() == (0, 0)
+    store.set_setting(storage.FILE_AUTO_MB_KEY, "lots")
+    store.set_setting(storage.FILE_DAILY_KEY, "-3")
+    assert store.file_settings() == (200, 10)
+
+
+def test_delete_logs_removes_stored_file(store):
+    _file_msg(store, disk="d1")
+    assert store.stored_path("d1").exists()
+    assert store.delete_messages_for_peer("10.0.0.2") == 1
+    assert not store.stored_path("d1").exists()
+
+
+def test_auto_delete_removes_stored_file_but_not_kept(store):
+    store.save_connection("10.0.0.2", 6443, "#FF7B72")
+    store.set_auto_delete("10.0.0.2", 6443, 1)
+    gone, _ = _file_msg(store, "a.jpg", disk="d1", ts="2026-01-01 00:00:00")
+    kept, _ = _file_msg(store, "b.jpg", disk="d2", ts="2026-01-01 00:00:00")
+    store.set_keep(kept, True)
+    assert store.delete_expired(datetime.datetime(2026, 12, 9)) == (None, 1)
+    assert store.message(gone) is None
+    assert not store.stored_path("d1").exists() and store.stored_path("d2").exists()
+
+
+def test_erase_and_reset_remove_files_dir(store):
+    _file_msg(store, disk="d1")
+    new_vault, wrapped = Vault.create(TEST_PW)
+    store.erase_everything(new_vault, wrapped)
+    assert not store.files_dir.exists()
+    _file_msg(store, disk="d2")
+    store.reset_encrypted_data()
+    assert not store.files_dir.exists()
+
+
+def test_sweep_removes_orphans_only(store):
+    _file_msg(store, disk="d1")
+    store.stored_path("orphan").write_bytes(b"x")
+    assert store.sweep_files() == 1
+    assert store.stored_path("d1").exists() and not store.stored_path("orphan").exists()
+    store.vault = None
+    store.stored_path("orphan2").write_bytes(b"x")
+    assert store.sweep_files() == 0 and store.stored_path("orphan2").exists()

@@ -2,10 +2,11 @@
 import base64
 import datetime
 import os
+import shutil
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -28,6 +29,8 @@ class Connection:
     send_salt: bytes = b""
     password_unreadable: bool = False
     auto_delete_days: int = 0  # messages older than this many days are deleted; 0 = never
+    auto_files_day: str = ""  # the day (YYYY-MM-DD) auto_files_count counts files on
+    auto_files_count: int = 0  # files this contact sent that were downloaded automatically that day
 
     @property
     def key(self) -> str:
@@ -44,6 +47,25 @@ class Connection:
 
 
 @dataclass(frozen=True)
+class FileInfo:
+    """A file sent or received, carried by a message row. Its bytes are never in the row:
+    a received file is encrypted under `key` in files/<disk>; a sent one is read from `path`."""
+    id: str
+    name: str
+    size: int
+    sha256: str
+    mime: str = "application/octet-stream"
+    thumb: bytes | None = None
+    state: str = "offered"
+    reason: str = ""
+    key: bytes | None = None  # per-file storage key
+    disk: str = ""  # the name of the stored file in files/
+    path: str = ""  # the sender's original file
+    mtime_ns: int = 0  # its modification time when offered (a change fails the transfer)
+    offered_at: str = ""
+
+
+@dataclass(frozen=True)
 class Message:
     timestamp: str
     ip: str
@@ -55,6 +77,7 @@ class Message:
     payload: bytes | None = None
     peer: str = ""  # the contact's address (or the sender IP); "" means the same as ip
     keep: bool = False  # never auto-deleted (Delete Logs and Erase still remove it)
+    file: FileInfo | None = None  # a file message: its text is the file name
 
 
 class ResetScrubError(Exception):
@@ -68,6 +91,12 @@ MESSAGE_CACHE_SIZE = 5000  # decrypted messages kept by row id (the least recent
 MAX_AUTO_DELETE_DAYS = 3650
 AUTO_DELETE_UNKNOWN_KEY = "auto_delete_unknown_days"  # the Unknown senders rule (0 = never)
 AUTO_DELETE_BATCH = 1000  # message rows one delete_expired call looks at
+FILE_AUTO_MB_KEY = "file_auto_mb"  # files up to this many MB from contacts download by themselves
+FILE_DAILY_KEY = "file_daily_auto"  # at most this many such downloads per contact per day
+DEFAULT_AUTO_MB = 200
+DEFAULT_DAILY_AUTO = 10
+MAX_AUTO_MB = 100_000
+MAX_DAILY_AUTO = 1000
 
 _CONTACTS = "connections2"
 _SEEN = "seen2"
@@ -105,7 +134,8 @@ def _contact_data(c: Connection) -> dict:
     return {"ip": c.ip, "port": c.port, "color": c.color, "nickname": c.nickname,
             "password": c.password, "old_password": c.old_password,
             "send_salt": base64.b64encode(c.send_salt).decode("ascii"),
-            "pw_unreadable": c.password_unreadable, "auto_delete_days": c.auto_delete_days}
+            "pw_unreadable": c.password_unreadable, "auto_delete_days": c.auto_delete_days,
+            "auto_files_day": c.auto_files_day, "auto_files_count": c.auto_files_count}
 
 
 def _valid_days(value: object) -> int:
@@ -113,6 +143,48 @@ def _valid_days(value: object) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_AUTO_DELETE_DAYS:
         return value
     return 0
+
+
+def _whole(value: object, low: int, high: int, default: int = 0) -> int:
+    """`value` when it is a whole number from `low` to `high`, else `default`."""
+    if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+        return value
+    return default
+
+
+def _file_data(f: FileInfo) -> dict:
+    def b64(raw: bytes | None) -> str | None:
+        return base64.b64encode(raw).decode("ascii") if raw is not None else None
+
+    return {"id": f.id, "name": f.name, "size": f.size, "sha256": f.sha256, "mime": f.mime,
+            "thumb": b64(f.thumb), "state": f.state, "reason": f.reason, "key": b64(f.key),
+            "disk": f.disk, "path": f.path, "mtime_ns": f.mtime_ns, "offered_at": f.offered_at}
+
+
+def _file_from(data: object) -> FileInfo | None:
+    """The FileInfo an opened row holds; None when it is missing or malformed (the row still opens)."""
+    if not isinstance(data, dict):
+        return None
+    try:
+        thumb, key = data.get("thumb"), data.get("key")
+        strings = [data[k] for k in ("id", "name", "sha256")]
+        size, mtime_ns = data["size"], data.get("mtime_ns", 0)
+        if not all(isinstance(s, str) for s in strings):
+            return None
+        if any(isinstance(n, bool) or not isinstance(n, int) for n in (size, mtime_ns)):
+            return None
+        extras = {k: data.get(k, default) for k, default in (
+            ("mime", "application/octet-stream"), ("state", "offered"), ("reason", ""), ("disk", ""),
+            ("path", ""), ("offered_at", ""))}
+        if not all(isinstance(v, str) for v in extras.values()):
+            return None
+        return FileInfo(strings[0], strings[1], size, strings[2], extras["mime"],
+                        base64.b64decode(thumb, validate=True) if thumb is not None else None,
+                        extras["state"], extras["reason"],
+                        base64.b64decode(key, validate=True) if key is not None else None,
+                        extras["disk"], extras["path"], mtime_ns, extras["offered_at"])
+    except (KeyError, TypeError, ValueError):  # ValueError covers bad base64
+        return None
 
 
 def _check_days(days: int) -> None:
@@ -131,7 +203,9 @@ def _contact_from(data: dict) -> Connection | None:
     return Connection(ip, port, data.get("color", ""), data.get("nickname", ""), data.get("password", ""),
                       data.get("old_password", ""), salt,
                       password_unreadable=bool(data.get("pw_unreadable", False)),
-                      auto_delete_days=_valid_days(data.get("auto_delete_days", 0)))
+                      auto_delete_days=_valid_days(data.get("auto_delete_days", 0)),
+                      auto_files_day=str(data.get("auto_files_day") or ""),
+                      auto_files_count=_whole(data.get("auto_files_count"), 0, MAX_DAILY_AUTO * 1000))
 
 
 class _Opened(NamedTuple):
@@ -146,7 +220,7 @@ def _message_data(m: Message, readable: bool = True) -> dict:
     payload = base64.b64encode(m.payload).decode("ascii") if m.payload is not None else None
     return {"ts": m.timestamp, "ip": m.ip, "port": m.port, "peer": m.peer or m.ip, "dir": m.direction,
             "status": m.status or "success", "text": m.text if readable else None, "payload": payload,
-            "keep": m.keep}
+            "keep": m.keep, "file": _file_data(m.file) if m.file is not None else None}
 
 
 def _message_from(row_id: int, data: dict) -> _Opened | None:
@@ -169,7 +243,7 @@ def _message_from(row_id: int, data: dict) -> _Opened | None:
     direction: Literal["in", "out"] = "out" if data.get("dir") == "out" else "in"
     message = Message(ts, ip, port, text if readable else UNREADABLE_TEXT, direction,
                       str(data.get("status") or "success"), row_id, raw, str(data.get("peer") or ip),
-                      data.get("keep") is True)
+                      data.get("keep") is True, _file_from(data.get("file")))
     return _Opened(message, readable)
 
 
@@ -461,6 +535,12 @@ class ChatStore:
         _check_days(days)
         self._update_contact(ip, port, lambda c: replace(c, auto_delete_days=days))
 
+    def note_auto_file(self, ip: str, port: int, day: str) -> None:
+        """Count one automatic file download from this contact on `day` (YYYY-MM-DD): the
+        count starts again at 1 when the saved day differs."""
+        self._update_contact(ip, port, lambda c: replace(
+            c, auto_files_day=day, auto_files_count=c.auto_files_count + 1 if c.auto_files_day == day else 1))
+
     def delete_connection(self, ip: str, port: int) -> None:
         with self._contact_write() as (conn, rows):
             conn.execute("PRAGMA secure_delete = ON")  # before the DELETE opens the transaction
@@ -484,6 +564,95 @@ class ChatStore:
             row_id = self._insert_message(conn, rows, msg)
         self._message_cache.pop(row_id, None)  # ids come back once the newest row is deleted
         return row_id
+
+    def message(self, row_id: int) -> Message | None:
+        """The message in this row; None when it is gone, won't open, or the vault is locked."""
+        rows = self._rows
+        if rows is None:
+            return None
+        with self._connect() as conn:
+            opened = self._find_message(conn, rows, row_id)
+        return opened.message if opened is not None else None
+
+    def update_file(self, row_id: int, file: FileInfo) -> Message | None:
+        """Seal `file` into this file row, everything else (text, keep, ...) unchanged; None
+        when the row is gone or is not a file."""
+        with self._message_write() as (conn, rows, changed):
+            row = conn.execute(f"SELECT peer_fp, data FROM {_MESSAGES} WHERE id = ?", (row_id,)).fetchone()
+            current = self._open_message(rows, row_id, row[0], row[1]) if row is not None else None
+            if current is None or current.message.file is None:
+                return None
+            updated = replace(current.message, file=file)
+            conn.execute(f"UPDATE {_MESSAGES} SET data = ? WHERE id = ?",
+                         (rows.seal(_MESSAGES, row_id, row[0], _message_data(updated, current.readable)),
+                          row_id))
+            changed.append(row_id)
+        return updated
+
+    def file_messages(self) -> list[Message]:
+        """Every file message in id order; [] while locked. Does not fill the cache."""
+        rows = self._rows
+        if rows is None:
+            return []
+        with self._connect() as conn:
+            found = conn.execute(f"SELECT id, peer_fp, data FROM {_MESSAGES} ORDER BY id").fetchall()
+        peeked = (self._peek_message(rows, row_id, fp, blob) for row_id, fp, blob in found)
+        return [o.message for o in peeked if o is not None and o.message.file is not None]
+
+    # Stored files: encrypted received files live in files/ next to the database.
+    @property
+    def files_dir(self) -> Path:
+        return self.db_path.parent / "files"
+
+    def stored_path(self, name: str) -> Path:
+        return self.files_dir / name
+
+    def _remove_stored(self, disks: Iterable[str]) -> None:
+        """Delete stored files after the rows that named them are gone; best effort, because
+        sweep_files picks up whatever is left."""
+        for disk in disks:
+            if disk:
+                with suppress(OSError):
+                    self.stored_path(disk).unlink(missing_ok=True)
+
+    def sweep_files(self) -> int:
+        """Delete every file in files/ that no file row names (errors are ignored and retried
+        at the next sweep); returns how many went. Does nothing while locked."""
+        if self._rows is None:
+            return 0
+        keep = {m.file.disk for m in self.file_messages() if m.file is not None}
+        deleted = 0
+        try:
+            names = [p for p in self.files_dir.iterdir() if p.name not in keep and p.is_file()]
+        except OSError:  # no files/ yet
+            return 0
+        for path in names:
+            try:
+                path.unlink()
+                deleted += 1
+            except OSError:
+                pass
+        return deleted
+
+    # Settings for automatic downloads
+    def file_settings(self) -> tuple[int, int]:
+        """(largest file in MB that downloads by itself, downloads per contact per day);
+        a missing or bad setting reads as its default."""
+        def read(key: str, high: int, default: int) -> int:
+            try:
+                return _whole(int(self.get_setting(key, "") or ""), 0, high, default)
+            except ValueError:
+                return default
+
+        return (read(FILE_AUTO_MB_KEY, MAX_AUTO_MB, DEFAULT_AUTO_MB),
+                read(FILE_DAILY_KEY, MAX_DAILY_AUTO, DEFAULT_DAILY_AUTO))
+
+    def set_file_settings(self, auto_mb: int, daily: int) -> None:
+        """ValueError unless 0 <= auto_mb <= MAX_AUTO_MB and 0 <= daily <= MAX_DAILY_AUTO."""
+        if _whole(auto_mb, 0, MAX_AUTO_MB, -1) < 0 or _whole(daily, 0, MAX_DAILY_AUTO, -1) < 0:
+            raise ValueError(f"file settings must be 0..{MAX_AUTO_MB} MB and 0..{MAX_DAILY_AUTO} a day")
+        self.set_setting(FILE_AUTO_MB_KEY, str(auto_mb))
+        self.set_setting(FILE_DAILY_KEY, str(daily))
 
     def messages(self, peer: str | None = None, limit: int = 100) -> list[Message]:
         """The newest `limit` messages in save order (optionally for one peer), oldest first;
@@ -594,12 +763,19 @@ class ChatStore:
                 changed.append(msg_id)
 
     def delete_messages_for_peer(self, peer: str) -> int:
+        """Delete every message filed under `peer`, and the stored files of its file messages."""
+        disks: list[str] = []
         with self._message_write() as (conn, rows, changed):
             fp = self._peer_fp(rows, peer)
-            found = conn.execute(f"SELECT id FROM {_MESSAGES} WHERE peer_fp = ?", (fp,)).fetchall()
-            changed.extend(row_id for (row_id,) in found)
+            found = conn.execute(f"SELECT id, data FROM {_MESSAGES} WHERE peer_fp = ?", (fp,)).fetchall()
+            changed.extend(row_id for row_id, _ in found)
+            for row_id, blob in found:
+                opened = self._peek_message(rows, row_id, fp, blob)
+                if opened is not None and opened.message.file is not None:
+                    disks.append(opened.message.file.disk)
             conn.execute("PRAGMA secure_delete = ON")  # before the DELETE opens the transaction
             conn.execute(f"DELETE FROM {_MESSAGES} WHERE peer_fp = ?", (fp,))
+        self._remove_stored(disks)
         return len(changed)
 
     # Auto-delete
@@ -628,6 +804,7 @@ class ChatStore:
         by_address: dict[str, int] = {}
         for c in contacts:
             by_address.setdefault(c.ip, c.auto_delete_days)
+        disks: list[str] = []
         with self._message_write() as (conn, rows, changed):
             found = conn.execute(
                 f"SELECT id, peer_fp, data FROM {_MESSAGES} WHERE id > ? ORDER BY id LIMIT ?",
@@ -649,10 +826,13 @@ class ChatStore:
                     continue
                 if sent < now - datetime.timedelta(days=days):
                     expired.append(row_id)
+                    if m.file is not None:
+                        disks.append(m.file.disk)
             if expired:
                 conn.execute("PRAGMA secure_delete = ON")  # before the DELETE opens the transaction
                 conn.executemany(f"DELETE FROM {_MESSAGES} WHERE id = ?", [(i,) for i in expired])
                 changed.extend(expired)
+        self._remove_stored(disks)
         last = found[-1][0] if len(found) == batch else None
         return last, len(expired)
 
@@ -702,6 +882,7 @@ class ChatStore:
             conn.execute("DELETE FROM settings WHERE key = ?", (DB_KEY_SETTING,))
             for table in LEGACY_TABLES:  # their addresses and times are who/when data too
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
+        shutil.rmtree(self.files_dir, ignore_errors=True)  # their keys are gone with the rows
         self.vault = None  # also drops the cached contacts and messages
         self._scrub()
 
@@ -723,6 +904,7 @@ class ChatStore:
             conn.execute("DELETE FROM settings WHERE key NOT IN (?, ?)", (DB_KEY_SETTING, IDLE_KEY))
             conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (DB_KEY_SETTING, wrapped))
+        shutil.rmtree(self.files_dir, ignore_errors=True)
         self.vault = new_vault  # also drops the cached contacts and messages
         self._scrub()
 

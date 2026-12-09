@@ -8,6 +8,7 @@ pyvenv.cfg
 *.db
 *.sqlite
 *.sqlite3
+files/
 .env
 
 # Generated / temp audio (sent.wav and received.wav are tracked; app needs them)
