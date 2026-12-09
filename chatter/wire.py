@@ -10,6 +10,7 @@ from chatter import crypto
 MAGIC = b"PCE2"
 MAX_AGE_SECONDS = 30 * 86400
 _VERSION = 2
+_CONTROL_VERSION = 3
 
 
 class KeyCache:
@@ -65,7 +66,8 @@ class Opened:
     used_old: bool
     msg_id: str
     ts: int
-    text: str
+    text: str  # "" for a control frame
+    control: dict | None = None
 
 
 def is_sealed(data: bytes) -> bool:
@@ -78,19 +80,35 @@ def seal_message(text: str, password: str, salt: bytes, cache: KeyCache, msg_id:
     return aad + crypto.seal(cache.get(password, salt), payload, aad)
 
 
-def _parse(plaintext: bytes) -> tuple[str, int, str] | None:
+def seal_control(ctl: dict, password: str, salt: bytes, cache: KeyCache, msg_id: str, ts: int) -> bytes:
+    """A sealed control message (file offer, accept, ...): same frame as seal_message."""
+    payload = json.dumps({"v": _CONTROL_VERSION, "id": msg_id, "ts": ts, "ctl": ctl}).encode("utf-8")
+    aad = MAGIC + salt
+    return aad + crypto.seal(cache.get(password, salt), payload, aad)
+
+
+def file_piece_key(key: bytes, file_id: str) -> bytes:
+    """The key a file's pieces are sealed with, derived from the connection key."""
+    return crypto.hkdf(key, b"pychatter:file:v1|" + file_id.encode())
+
+
+def _parse(plaintext: bytes) -> tuple[str, int, str, dict | None] | None:
     try:
         obj = json.loads(plaintext.decode("utf-8"))
     except ValueError:
         return None
-    if not isinstance(obj, dict) or obj.get("v") != _VERSION:
+    if not isinstance(obj, dict) or obj.get("v") not in (_VERSION, _CONTROL_VERSION):
         return None
-    msg_id, ts, text = obj.get("id"), obj.get("ts"), obj.get("text")
-    if not isinstance(msg_id, str) or not isinstance(text, str):
+    msg_id, ts = obj.get("id"), obj.get("ts")
+    if not isinstance(msg_id, str) or isinstance(ts, bool) or not isinstance(ts, int):
         return None
-    if isinstance(ts, bool) or not isinstance(ts, int):
+    if obj["v"] == _CONTROL_VERSION:
+        ctl = obj.get("ctl")
+        return (msg_id, ts, "", ctl) if isinstance(ctl, dict) else None
+    text = obj.get("text")
+    if not isinstance(text, str):
         return None
-    return msg_id, ts, text
+    return msg_id, ts, text, None
 
 
 def open_message(data: bytes, candidates: list[Candidate], cache: KeyCache) -> Opened | None:
@@ -108,6 +126,6 @@ def open_message(data: bytes, candidates: list[Candidate], cache: KeyCache) -> O
         parsed = _parse(plaintext)
         if parsed is None:
             return None
-        msg_id, ts, text = parsed
-        return Opened(cand.conn_key, cand.is_old, msg_id, ts, text)
+        msg_id, ts, text, control = parsed
+        return Opened(cand.conn_key, cand.is_old, msg_id, ts, text, control)
     return None

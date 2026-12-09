@@ -1,3 +1,4 @@
+import json
 import os
 
 from chatter import crypto, wire
@@ -46,6 +47,39 @@ def test_malformed_json_or_bad_version_returns_none():
     for payload in (b"not json", b'{"v": 1, "id": "a", "ts": 1, "text": "t"}', b'{"v": 2}', b"[]"):
         data = aad + crypto.seal(key, payload, aad)
         assert wire.open_message(data, cands, cache) is None
+
+
+def test_control_roundtrip():
+    cache = wire.KeyCache()
+    data = wire.seal_control({"kind": "file_accept", "file_id": "ab", "first": 3}, "pw-Aa1!xxxxxx",
+                             b"s" * 16, cache, "id1", 1700000000)
+    opened = wire.open_message(data, [wire.Candidate("k", "pw-Aa1!xxxxxx", False)], cache)
+    assert opened.control == {"kind": "file_accept", "file_id": "ab", "first": 3}
+    assert opened.text == "" and opened.msg_id == "id1"
+
+
+def test_v3_without_dict_ctl_is_rejected():
+    cache = wire.KeyCache()
+    key = cache.get("pw", SALT)
+    aad = wire.MAGIC + SALT
+    cands = [wire.Candidate("c", "pw", False)]
+    for ctl in ("x", None, [1], 5):
+        payload = json.dumps({"v": 3, "id": "a", "ts": 1, "ctl": ctl}).encode()
+        assert wire.open_message(aad + crypto.seal(key, payload, aad), cands, cache) is None
+    payload = json.dumps({"v": 3, "id": "a", "ts": 1}).encode()
+    assert wire.open_message(aad + crypto.seal(key, payload, aad), cands, cache) is None
+
+
+def test_text_message_has_no_control():
+    cache = wire.KeyCache()
+    data = wire.seal_message("hi", "pw", SALT, cache, "m", 1)
+    assert wire.open_message(data, [wire.Candidate("c", "pw", False)], cache).control is None
+
+
+def test_file_piece_key_differs_per_file():
+    k = b"k" * 32
+    assert wire.file_piece_key(k, "a") != wire.file_piece_key(k, "b")
+    assert len(wire.file_piece_key(k, "a")) == 32
 
 
 def test_key_cache_derives_once(monkeypatch):

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from chatter import wire
+from chatter import crypto, wire
 from chatter.keyring import KeyRing, UnknownConnectionError, UnreadablePasswordError
 from chatter.resolver import Resolver
 
@@ -104,6 +104,70 @@ def test_encode_unreadable_raises_and_unknown_raises():
     ring.update([conn("MyPC", 6443, "pw")])
     with pytest.raises(UnknownConnectionError):
         ring.encode("mypc:6443", "hi")  # the normalized key is not the saved one
+
+
+def test_encode_control_decodes_with_control():
+    sender = KeyRing()
+    sender.update([conn("10.0.0.9", 1, "pw")])
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 5000, "pw")])
+    ctl = {"kind": "file_decline", "file_id": "ab"}
+    data, mid = sender.encode_control("10.0.0.9:1", ctl)
+    d = ring.decode("10.0.0.1", data, time.time())
+    assert d.status == "success" and d.control == ctl and d.text == ""
+    assert d.conn_key == "10.0.0.1:5000" and d.msg_id == mid
+    old = ring.decode("10.0.0.1", data, time.time() + 31 * 86400)
+    assert old.status == "too_old" and old.control is None and old.text == ""
+    assert ring.decode("10.0.0.1", sender.encode("10.0.0.9:1", "hi")[0], time.time()).control is None
+
+
+def test_encode_control_refuses_without_password():
+    ring = KeyRing()
+    ring.update([conn("10.0.0.2", 1)])
+    with pytest.raises(ValueError):
+        ring.encode_control("10.0.0.2:1", {"kind": "file_cancel"})
+    with pytest.raises(ValueError):
+        ring.file_send_key("10.0.0.2:1")
+
+
+def test_encode_control_refuses_unreadable_and_unknown():
+    ring = KeyRing()
+    ring.update([conn("10.0.0.4", 1, "pw", unreadable=True)])
+    for call in (ring.encode_control, lambda k, c: ring.file_send_key(k)):
+        with pytest.raises(UnreadablePasswordError):
+            call("10.0.0.4:1", {})
+        with pytest.raises(UnknownConnectionError):
+            call("8.8.8.8:1", {})
+
+
+def test_file_send_key_and_open_file_header_roundtrip():
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 5000, "pw")])
+    k = "10.0.0.1:5000"
+    salt, key = ring.file_send_key(k)
+    assert salt == b"s" * 16
+    blob = crypto.seal(key, b"hdr", b"PCF1" + salt)
+    assert ring.open_file_header([k], salt, b"PCF1" + salt, blob) == (k, key, b"hdr")
+
+
+def test_open_file_header_tries_old_password():
+    sender = KeyRing()
+    sender.update([conn("10.0.0.1", 6000, "oldpass")])
+    salt, key = sender.file_send_key("10.0.0.1:6000")
+    blob = crypto.seal(key, b"hdr", b"PCF1" + salt)
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 6000, "newpass", old_password="oldpass")])
+    assert ring.open_file_header(["10.0.0.1:6000"], salt, b"PCF1" + salt, blob) == (
+        "10.0.0.1:6000", key, b"hdr")
+
+
+def test_open_file_header_none_for_other_keys():
+    ring = KeyRing()
+    ring.update([conn("10.0.0.1", 5000, "pw"), conn("10.0.0.3", 1, "other")])
+    salt, key = ring.file_send_key("10.0.0.1:5000")
+    blob = crypto.seal(key, b"hdr", b"PCF1" + salt)
+    assert ring.open_file_header(["10.0.0.3:1", "nope"], salt, b"PCF1" + salt, blob) is None
+    assert ring.open_file_header([], salt, b"PCF1" + salt, blob) is None
 
 
 def test_update_from_another_thread_is_safe():

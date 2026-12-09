@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
-from chatter import wire
+from chatter import crypto, wire
 from chatter.address import is_ip, normalize_address
 from chatter.resolver import Resolver
 
@@ -43,6 +43,7 @@ class Decoded:
     used_old: bool = False
     ts: int | None = None  # the sender's timestamp, from an opened frame
     port: int | None = None  # the contact's saved port, when a frame opened
+    control: dict | None = None  # a control message's content (text is "" then)
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,48 @@ class KeyRing:
         data = wire.seal_message(text, entry.password, entry.salt, self._cache, msg_id, int(time.time()))
         return data, msg_id
 
+    def _sealing_entry(self, conn_key: str) -> _Entry:
+        """The contact to seal something for; never falls back to plain text."""
+        entry = self._snapshot().by_key.get(conn_key)
+        if entry is None:
+            raise UnknownConnectionError(f"{conn_key} is not in your connections")
+        if entry.unreadable:
+            raise UnreadablePasswordError(conn_key)
+        if not entry.password:
+            raise ValueError("no password")
+        return entry
+
+    def encode_control(self, conn_key: str, ctl: dict) -> tuple[bytes, str]:
+        """The sealed frame for a control message to `conn_key`, and its message id."""
+        entry = self._sealing_entry(conn_key)
+        msg_id = secrets.token_hex(16)
+        data = wire.seal_control(ctl, entry.password, entry.salt, self._cache, msg_id, int(time.time()))
+        return data, msg_id
+
+    def file_send_key(self, conn_key: str) -> tuple[bytes, bytes]:
+        """(salt, key) for sealing a file to `conn_key`."""
+        entry = self._sealing_entry(conn_key)
+        return entry.salt, self._cache.get(entry.password, entry.salt)
+
+    def open_file_header(self, conn_keys: Iterable[str], salt: bytes, aad: bytes,
+                         blob: bytes) -> tuple[str, bytes, bytes] | None:
+        """Open a file header with the current, then old, password of each listed connection.
+        Returns (conn_key, key, plaintext) of the first that opens, else None."""
+        snap = self._snapshot()
+        for conn_key in conn_keys:
+            entry = snap.by_key.get(conn_key)
+            if entry is None:
+                continue
+            for password in (entry.password, entry.old_password):
+                if not password:
+                    continue
+                key = self._cache.get(password, salt)
+                try:
+                    return conn_key, key, crypto.open_(key, blob, aad)
+                except crypto.DecryptionError:
+                    continue
+        return None
+
     def _matches(self, snap: _Snapshot, ip: str) -> list[_Entry]:
         """Contacts whose address is `ip`, then hostname contacts whose cached IPs include it.
 
@@ -213,7 +256,8 @@ class KeyRing:
         entry = snap.by_key[opened.conn_key]
         too_old = opened.ts < now - wire.MAX_AGE_SECONDS
         return Decoded("too_old" if too_old else "success", "" if too_old else opened.text, opened.conn_key,
-                       opened.msg_id, entry.address, opened.used_old, opened.ts, entry.port)
+                       opened.msg_id, entry.address, opened.used_old, opened.ts, entry.port,
+                       None if too_old else opened.control)
 
     def host_for(self, key: str) -> str | None:
         """The hostname to look up for the connection `key`; None for an IP contact,
