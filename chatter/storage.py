@@ -1,14 +1,16 @@
 """All SQLite access for the chat app."""
+import base64
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from chatter.address import format_key
 from chatter.crypto import DecryptionError
+from chatter.rows import RowCipher
 from chatter.vault import DB_KEY_SETTING, Vault
 
 
@@ -58,17 +60,20 @@ V1_NOTE_SETTING = "v1_backup"
 UNREADABLE_TEXT = "[unreadable]"
 LOG_SEARCH_LIMIT = 500  # the most matches the log search shows
 
+_CONTACTS = "connections2"
+_SEEN = "seen2"
+
+# Contacts and seen ids are sealed rows (chatter.rows): an opaque fingerprint to look a row up
+# by, and one encrypted blob holding everything else, bound to its table, id and fingerprint.
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS connections (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ip TEXT,
-    port INTEGER,
-    color TEXT,
-    nickname TEXT,
-    password TEXT,
-    old_password TEXT,
-    send_salt BLOB,
-    UNIQUE(ip, port)
+CREATE TABLE IF NOT EXISTS connections2 (
+    id INTEGER PRIMARY KEY,
+    fp TEXT UNIQUE,
+    data TEXT
+);
+CREATE TABLE IF NOT EXISTS seen2 (
+    fp TEXT PRIMARY KEY,
+    data TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,18 +90,29 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
-CREATE TABLE IF NOT EXISTS seen_ids (
-    id TEXT PRIMARY KEY,
-    at TEXT
-);
 """
 
 _MSG_COLS = "id, timestamp, ip, port, message, delivery_status, direction, payload, peer"
-_CONN_COLS = "ip, port, color, nickname, password, old_password, send_salt"
 
 
-def _conn_aad(col: str, ip: str, port: int) -> bytes:
-    return f"connections.{col}|{ip}:{port}".encode()
+def _contact_data(c: Connection) -> dict:
+    return {"ip": c.ip, "port": c.port, "color": c.color, "nickname": c.nickname,
+            "password": c.password, "old_password": c.old_password,
+            "send_salt": base64.b64encode(c.send_salt).decode("ascii"),
+            "pw_unreadable": c.password_unreadable}
+
+
+def _contact_from(data: dict) -> Connection | None:
+    """The contact an opened row holds (missing keys read as their defaults); None
+    when it has no usable address."""
+    try:
+        ip, port = str(data["ip"]), int(data["port"])
+        salt = base64.b64decode(data.get("send_salt", ""), validate=True)
+    except (KeyError, TypeError, ValueError):  # ValueError covers bad base64
+        return None
+    return Connection(ip, port, data.get("color", ""), data.get("nickname", ""), data.get("password", ""),
+                      data.get("old_password", ""), salt,
+                      password_unreadable=bool(data.get("pw_unreadable", False)))
 
 
 def _msg_aad(col: str, ts: str, ip: str, port: int, direction: str) -> bytes:
@@ -137,7 +153,23 @@ def set_aside_v1(db_path: Path) -> Path | None:
 class ChatStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
-        self.vault: Vault | None = None
+        self.vault = None
+
+    @property
+    def vault(self) -> Vault | None:
+        return self._vault
+
+    @vault.setter
+    def vault(self, vault: Vault | None) -> None:
+        """Opening or closing the vault rebuilds the row cipher and drops every cache."""
+        self._vault = vault
+        self._rows: RowCipher | None = RowCipher(vault) if vault is not None else None
+        self._contacts: list[Connection] | None = None
+
+    def _cipher(self) -> RowCipher:
+        if self._rows is None:
+            raise RuntimeError("database is locked")
+        return self._rows
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -183,18 +215,73 @@ class ChatStore:
         except UnicodeDecodeError:
             return None
 
-    def _to_connection(self, row: tuple) -> Connection:
-        ip, port, color, nickname, password, old_password, salt = row
-        port = int(port)
-        pw = self._dec_text(password, _conn_aad("password", ip, port))
-        return Connection(
-            ip, port, color,
-            self._dec_text(nickname, _conn_aad("nickname", ip, port)) or "",
-            pw or "",
-            self._dec_text(old_password, _conn_aad("old_password", ip, port)) or "",
-            bytes(salt or b""),
-            password_unreadable=bool(password) and pw is None,
-        )
+    # Sealed contact rows: a write finds the row by fingerprint, inserts (fp, '') to get an id
+    # when it is new, then seals the blob under that id, all in one transaction.
+    @staticmethod
+    def _contact_fp(rows: RowCipher, ip: str, port: int) -> str:
+        return rows.fingerprint("conn", format_key(ip, port))
+
+    @staticmethod
+    def _find_contact(conn: sqlite3.Connection, rows: RowCipher,
+                      fp: str) -> tuple[int | None, Connection | None]:
+        """(row id, contact) of the row with this fingerprint: (None, None) when there is
+        none, (id, None) when its blob won't open."""
+        row = conn.execute(f"SELECT id, data FROM {_CONTACTS} WHERE fp = ?", (fp,)).fetchone()
+        if row is None:
+            return None, None
+        data = rows.open(_CONTACTS, row[0], fp, row[1])
+        return row[0], _contact_from(data) if data is not None else None
+
+    @staticmethod
+    def _write_contact(conn: sqlite3.Connection, rows: RowCipher, row_id: int | None, fp: str,
+                       contact: Connection) -> None:
+        if row_id is None:
+            cur = conn.execute(f"INSERT INTO {_CONTACTS} (fp, data) VALUES (?, '')", (fp,))
+            row_id = int(cur.lastrowid)
+        conn.execute(f"UPDATE {_CONTACTS} SET data = ? WHERE id = ?",
+                     (rows.seal(_CONTACTS, row_id, fp, _contact_data(contact)), row_id))
+
+    @contextmanager
+    def _contact_write(self) -> Iterator[tuple[sqlite3.Connection, RowCipher]]:
+        """A transaction that changes contacts; the cached ones are dropped afterwards."""
+        rows = self._cipher()
+        try:
+            with self._connect() as conn:
+                yield conn, rows
+        finally:
+            self._contacts = None
+
+    def _update_contact(self, ip: str, port: int, change: Callable[[Connection], Connection]) -> None:
+        """Save `change(contact)` in place of the saved contact; nothing if there is none."""
+        with self._contact_write() as (conn, rows):
+            fp = self._contact_fp(rows, ip, port)
+            row_id, current = self._find_contact(conn, rows, fp)
+            if current is not None:
+                self._write_contact(conn, rows, row_id, fp, change(current))
+
+    def _cached_contacts(self) -> list[Connection]:
+        """The readable contacts in id order, decrypted once and kept until a contact
+        write or a vault change; [] while locked. A row that won't open is skipped."""
+        rows = self._rows
+        if rows is None:
+            return []
+        if self._contacts is None:
+            with self._connect() as conn:
+                found = conn.execute(f"SELECT id, fp, data FROM {_CONTACTS} ORDER BY id").fetchall()
+            contacts = []
+            for row_id, fp, blob in found:
+                data = rows.open(_CONTACTS, row_id, fp, blob)
+                contact = _contact_from(data) if data is not None else None
+                if contact is not None:
+                    contacts.append(contact)
+            self._contacts = contacts
+        return self._contacts
+
+    @staticmethod
+    def _insert_seen(conn: sqlite3.Connection, rows: RowCipher, msg_id: str, at: str) -> None:
+        fp = rows.fingerprint("seen", msg_id)
+        conn.execute(f"INSERT OR IGNORE INTO {_SEEN} (fp, data) VALUES (?, ?)",
+                     (fp, rows.seal(_SEEN, 0, fp, {"at": at})))
 
     def _to_message(self, row: tuple) -> Message:
         id_, ts, ip, port, text, status, direction, payload, peer = row
@@ -206,78 +293,56 @@ class ChatStore:
 
     # Connections
     def connections(self) -> list[Connection]:
-        with self._connect() as conn:
-            rows = conn.execute(f"SELECT {_CONN_COLS} FROM connections ORDER BY id").fetchall()
-        return [self._to_connection(r) for r in rows]
+        """The saved contacts in id order; [] while locked."""
+        return list(self._cached_contacts())
 
     def connection_colors(self) -> dict[str, str]:
-        return {c.key: c.color for c in self.connections()}
+        return {c.key: c.color for c in self._cached_contacts()}
 
     def connection_names(self) -> dict[str, str]:
         """Nicknames by "ip:port", for connections that have one."""
-        return {c.key: c.nickname for c in self.connections() if c.nickname}
+        return {c.key: c.nickname for c in self._cached_contacts() if c.nickname}
 
     def save_connection(self, ip: str, port: int, color: str, nickname: str | None = None) -> None:
         """Add or update a connection. A nickname of None keeps the saved one."""
-        stored = self._enc(nickname, _conn_aad("nickname", ip, port)) if nickname else nickname
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO connections (ip, port, color, nickname) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(ip, port) DO UPDATE SET color = excluded.color, "
-                "nickname = COALESCE(excluded.nickname, nickname)",
-                (ip, port, color, stored),
-            )
+        with self._contact_write() as (conn, rows):
+            fp = self._contact_fp(rows, ip, port)
+            row_id, current = self._find_contact(conn, rows, fp)
+            # A row that won't open is replaced: it was not shown as a contact anyway.
+            current = current or Connection(ip, port, color)
+            self._write_contact(conn, rows, row_id, fp, replace(
+                current, color=color, nickname=current.nickname if nickname is None else nickname))
 
     def set_nickname(self, ip: str, port: int, nickname: str) -> None:
-        stored = self._enc(nickname, _conn_aad("nickname", ip, port)) if nickname else None
-        with self._connect() as conn:
-            conn.execute("UPDATE connections SET nickname = ? WHERE ip = ? AND port = ?",
-                         (stored, ip, port))
+        self._update_contact(ip, port, lambda c: replace(c, nickname=nickname))
 
     def set_password(self, ip: str, port: int, password: str) -> None:
         """Set the connection password ("" clears it); the current one becomes the old one."""
-        with self._connect() as conn:
+        def change(c: Connection) -> Connection:
             if not password:
-                conn.execute(
-                    "UPDATE connections SET password = NULL, old_password = NULL, send_salt = NULL "
-                    "WHERE ip = ? AND port = ?", (ip, port))
-                return
-            new = self._enc(password, _conn_aad("password", ip, port))
-            row = conn.execute("SELECT password, old_password FROM connections WHERE ip = ? AND port = ?",
-                               (ip, port)).fetchone()
-            if row is None:
-                return
-            current = self._dec_text(row[0], _conn_aad("password", ip, port))
-            old = row[1]
-            if current and current != password:
-                old = self._enc(current, _conn_aad("old_password", ip, port))
-            conn.execute(
-                "UPDATE connections SET password = ?, old_password = ?, send_salt = ? "
-                "WHERE ip = ? AND port = ?", (new, old, os.urandom(16), ip, port))
+                return replace(c, password="", old_password="", send_salt=b"", password_unreadable=False)
+            old = c.password if c.password and c.password != password else c.old_password
+            return replace(c, password=password, old_password=old, send_salt=os.urandom(16),
+                           password_unreadable=False)
+
+        self._update_contact(ip, port, change)
 
     def forget_old_password(self, ip: str, port: int) -> None:
-        with self._connect() as conn:
-            conn.execute("UPDATE connections SET old_password = NULL WHERE ip = ? AND port = ?", (ip, port))
+        self._update_contact(ip, port, lambda c: replace(c, old_password=""))
 
     def delete_connection(self, ip: str, port: int) -> None:
-        with self._connect() as conn:
-            conn.execute("DELETE FROM connections WHERE ip = ? AND port = ?", (ip, port))
+        with self._contact_write() as (conn, rows):
+            conn.execute(f"DELETE FROM {_CONTACTS} WHERE fp = ?", (self._contact_fp(rows, ip, port),))
 
     def endpoint(self, key: str) -> tuple[str, int] | None:
         """The (ip, port) saved for the connection whose key is `key`, exactly as stored;
         None if there is none. Keys are never parsed: rows saved by 2.3.1 and older were
         not validated ("MyPC", "my host", port 70000) and are matched as they are."""
-        with self._connect() as conn:
-            rows = conn.execute("SELECT ip, port FROM connections ORDER BY id").fetchall()
-        return next(((ip, int(port)) for ip, port in rows if format_key(ip, int(port)) == key), None)
+        return next(((c.ip, c.port) for c in self._cached_contacts() if c.key == key), None)
 
     def key_for_peer(self, peer: str) -> str | None:
         """The key of the first contact (by id) with this address."""
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT ip, port FROM connections WHERE ip = ? ORDER BY id LIMIT 1", (peer,)
-            ).fetchone()
-        return format_key(row[0], int(row[1])) if row else None
+        return next((c.key for c in self._cached_contacts() if c.ip == peer), None)
 
     # Messages
     def save_message(self, msg: Message) -> int:
@@ -382,19 +447,37 @@ class ChatStore:
 
     # Seen ids (replay protection)
     def is_seen(self, msg_id: str) -> bool:
+        """False while locked."""
+        rows = self._rows
+        if rows is None:
+            return False
         with self._connect() as conn:
-            return conn.execute("SELECT 1 FROM seen_ids WHERE id = ?", (msg_id,)).fetchone() is not None
+            return conn.execute(f"SELECT 1 FROM {_SEEN} WHERE fp = ?",
+                                (rows.fingerprint("seen", msg_id),)).fetchone() is not None
 
     def add_seen(self, msg_id: str, at: str) -> None:
+        """Remember an id (the first `at` is kept)."""
+        rows = self._cipher()
         with self._connect() as conn:
-            conn.execute("INSERT OR IGNORE INTO seen_ids (id, at) VALUES (?, ?)", (msg_id, at))
+            self._insert_seen(conn, rows, msg_id, at)
 
     def prune_seen(self, before: str) -> int:
+        """Forget ids seen before `before`, and rows that won't open; returns how many.
+        Each `at` is sealed, so every row is opened (the table holds about 30 days of ids)."""
+        rows = self._cipher()
         with self._connect() as conn:
-            return conn.execute("DELETE FROM seen_ids WHERE at < ?", (before,)).rowcount
+            stale = []
+            for fp, blob in conn.execute(f"SELECT fp, data FROM {_SEEN}").fetchall():
+                data = rows.open(_SEEN, 0, fp, blob)
+                at = data.get("at") if data is not None else None
+                if not isinstance(at, str) or at < before:
+                    stale.append((fp,))
+            conn.executemany(f"DELETE FROM {_SEEN} WHERE fp = ?", stale)
+        return len(stale)
 
     def reset_encrypted_data(self) -> None:
-        """Forgotten lock password: drop everything the data key protected.
+        """Forgotten lock password: drop everything the data key protected, contacts
+        included; every setting but the wrapped key is kept.
 
         If the deletes fail nothing changes and the error is raised. Once they are
         committed the vault is closed (its key can't be unwrapped any more), and a
@@ -402,11 +485,10 @@ class ChatStore:
         with self._connect() as conn:
             conn.execute("PRAGMA secure_delete = ON")
             conn.execute("DELETE FROM messages")
-            conn.execute("DELETE FROM seen_ids")
-            conn.execute("UPDATE connections SET nickname = NULL, password = NULL, "
-                         "old_password = NULL, send_salt = NULL")
+            conn.execute(f"DELETE FROM {_SEEN}")
+            conn.execute(f"DELETE FROM {_CONTACTS}")
             conn.execute("DELETE FROM settings WHERE key = ?", (DB_KEY_SETTING,))
-        self.vault = None
+        self.vault = None  # also drops the cached contacts
         try:
             self._vacuum()
         except Exception as e:  # e.g. a full disk: VACUUM needs room for a copy

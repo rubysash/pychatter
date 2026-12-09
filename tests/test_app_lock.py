@@ -355,8 +355,8 @@ def test_reset_clears_everything_decrypted(make_app, store, tk_root, monkeypatch
     settle(tk_root, 0.3)  # several drain cycles under the new vault
     assert "top secret" not in log_text(app)
     names = app.connection_list.row_names()
-    assert "Alice" not in names
-    assert names == [ALL_LOGS, "10.0.4.1:7000"]  # fresh data loaded after the reset
+    assert names == [ALL_LOGS]  # fresh data loaded after the reset: the contacts went with it
+    assert app.store.connections() == []
     assert app.store.messages() == []  # the pre-reset send's "sent" event was dropped
     assert "hello secret self" not in log_text(app)
     assert "sent" not in app.sounds.played

@@ -1,8 +1,10 @@
 import sqlite3
 
 import pytest
+from conftest import TEST_PW
 
 from chatter import config
+from chatter.rows import RowCipher
 from chatter.storage import (
     LOG_SEARCH_LIMIT,
     V1_NOTE_SETTING,
@@ -11,7 +13,7 @@ from chatter.storage import (
     ResetScrubError,
     set_aside_v1,
 )
-from chatter.vault import DB_KEY_SETTING
+from chatter.vault import DB_KEY_SETTING, Vault
 
 
 def msg(ip, port, text, ts, direction="in"):
@@ -26,6 +28,17 @@ def raw(store, sql, *args):
         return rows
     finally:
         conn.close()
+
+
+def reseal_contact(store, key, **changes):
+    """Rewrite one contact's sealed row behind the store's back, with `changes` applied."""
+    rows = RowCipher(store.vault)
+    fp = rows.fingerprint("conn", key)
+    [(row_id, blob)] = raw(store, "SELECT id, data FROM connections2 WHERE fp = ?", fp)
+    data = rows.open("connections2", row_id, fp, blob) | changes
+    raw(store, "UPDATE connections2 SET data = ? WHERE id = ?", rows.seal("connections2", row_id, fp, data),
+        row_id)
+    store.vault = store.vault  # drop the store's cached contacts: the file changed under it
 
 
 def test_save_and_list_connections(store):
@@ -113,38 +126,98 @@ def test_sensitive_columns_encrypted_on_disk(store):
     store.save_connection("1.2.3.4", 6443, "#FF7B72", "Bob")
     store.set_password("1.2.3.4", 6443, "hunter2-hunter2")
     store.save_message(msg("1.2.3.4", 6443, "secret text", "2026-01-01 00:00:01"))
-    [(nickname, password)] = raw(store, "SELECT nickname, password FROM connections")
-    assert nickname.startswith("e1:") and password.startswith("e1:")
+    [(fp, data)] = raw(store, "SELECT fp, data FROM connections2")
+    assert data.startswith("r1:") and len(fp) == 32
     [(message, ip, ts)] = raw(store, "SELECT message, ip, timestamp FROM messages")
     assert message.startswith("e1:")
     assert (ip, ts) == ("1.2.3.4", "2026-01-01 00:00:01")
 
 
-def test_row_binding(store):
+def test_contacts_not_readable_on_disk(store):
+    store.save_connection("1.2.3.4", 6443, "#FF7B72", "Alice")
+    store.set_password("1.2.3.4", 6443, "hunter2-hunter2")
+    store.add_seen("m-1", "2026-01-01 00:00:01")
+    raw(store, "VACUUM")
+    data = store.db_path.read_bytes()
+    for text in ("1.2.3.4", "Alice", "#FF7B72", "hunter2", "m-1", "2026-01-01"):
+        assert text.encode() not in data, text
+    [c] = store.connections()
+    assert (c.key, c.nickname, c.color, c.password) == ("1.2.3.4:6443", "Alice", "#FF7B72", "hunter2-hunter2")
+    assert store.is_seen("m-1")
+
+
+def test_contact_blob_bound_to_its_row(store):
     store.save_connection("1.1.1.1", 1, "#FF7B72", "Alice")
     store.save_connection("2.2.2.2", 2, "#56D364", "Bob")
-    [(alice,)] = raw(store, "SELECT nickname FROM connections WHERE ip = '1.1.1.1'")
-    raw(store, "UPDATE connections SET nickname = ? WHERE ip = '2.2.2.2'", alice)
+    [(alice,)] = raw(store, "SELECT data FROM connections2 ORDER BY id LIMIT 1")
+    raw(store, "UPDATE connections2 SET data = ? WHERE id = (SELECT MAX(id) FROM connections2)", alice)
+    assert [c.key for c in store.connections()] == ["1.1.1.1:1"]
     assert store.connection_names() == {"1.1.1.1:1": "Alice"}
-    assert [c.nickname for c in store.connections()] == ["Alice", ""]
+    assert store.endpoint("2.2.2.2:2") is None and store.key_for_peer("2.2.2.2") is None
+
+
+def test_contacts_not_redecrypted_every_call(store, monkeypatch):
+    store.save_connection("1.1.1.1", 1, "#FF7B72", "Alice")
+    store.save_connection("2.2.2.2", 2, "#56D364")
+    opened = []
+    real_open = RowCipher.open
+
+    def spy(self, table, row_id, fp, blob):
+        opened.append(table)
+        return real_open(self, table, row_id, fp, blob)
+
+    monkeypatch.setattr(RowCipher, "open", spy)
+    assert len(store.connections()) == 2
+    assert opened == ["connections2"] * 2
+    store.connections()
+    assert store.connection_names() == {"1.1.1.1:1": "Alice"}
+    assert store.connection_colors() == {"1.1.1.1:1": "#FF7B72", "2.2.2.2:2": "#56D364"}
+    assert store.endpoint("2.2.2.2:2") == ("2.2.2.2", 2)
+    assert store.key_for_peer("1.1.1.1") == "1.1.1.1:1"
+    assert opened == ["connections2"] * 2  # all from the cache
+    store.set_nickname("1.1.1.1", 1, "Al")
+    opened.clear()
+    assert store.connection_names() == {"1.1.1.1:1": "Al"}
+    assert opened == ["connections2"] * 2  # the write dropped the cache
+
+
+def test_legacy_key_kept_as_saved(store):
+    store.save_connection("MyPC", 70000, "#FF7B72")
+    assert store.endpoint("MyPC:70000") == ("MyPC", 70000)
+    assert store.key_for_peer("MyPC") == "MyPC:70000"
+    store.set_nickname("MyPC", 70000, "Den")
+    assert store.connection_names() == {"MyPC:70000": "Den"}
 
 
 def test_locked_store_reads_blank_and_refuses_writes(store):
     store.save_connection("1.2.3.4", 6443, "#FF7B72", "Bob")
     store.set_password("1.2.3.4", 6443, "hunter2-hunter2")
     store.save_message(msg("1.2.3.4", 6443, "secret", "2026-01-01 00:00:01"))
+    store.add_seen("a", "2026-01-01 00:00:00")
+    assert len(store.connections()) == 1  # cached while open
+    vault = store.vault
     store.vault = None
-    [conn] = store.connections()
-    assert (conn.nickname, conn.password) == ("", "")
-    assert conn.password_unreadable and not conn.encrypted
+    assert store.connections() == [] and store.connection_names() == {} and store.connection_colors() == {}
+    assert store.endpoint("1.2.3.4:6443") is None and store.key_for_peer("1.2.3.4") is None
+    assert not store.is_seen("a")
     assert [m.text for m in store.messages()] == ["[unreadable]"]
-    with pytest.raises(RuntimeError, match="database is locked"):
-        store.save_message(msg("1.2.3.4", 6443, "x", "2026-01-01 00:00:02"))
-    with pytest.raises(RuntimeError, match="database is locked"):
-        store.set_nickname("1.2.3.4", 6443, "Zed")
-    with pytest.raises(RuntimeError, match="database is locked"):
-        store.set_password("1.2.3.4", 6443, "another-password")
-    store.save_connection("1.2.3.4", 6443, "#000000")  # nothing encrypted: allowed
+    writes = [
+        lambda: store.save_message(msg("1.2.3.4", 6443, "x", "2026-01-01 00:00:02")),
+        lambda: store.save_connection("1.2.3.4", 6443, "#000000"),
+        lambda: store.set_nickname("1.2.3.4", 6443, "Zed"),
+        lambda: store.set_password("1.2.3.4", 6443, "another-password"),
+        lambda: store.forget_old_password("1.2.3.4", 6443),
+        lambda: store.delete_connection("1.2.3.4", 6443),
+        lambda: store.add_seen("b", "2026-01-01 00:00:00"),
+        lambda: store.prune_seen("2027-01-01 00:00:00"),
+    ]
+    for write in writes:
+        with pytest.raises(RuntimeError, match="database is locked"):
+            write()
+    store.vault = vault
+    [conn] = store.connections()
+    assert (conn.color, conn.nickname, conn.password) == ("#FF7B72", "Bob", "hunter2-hunter2")
+    assert store.is_seen("a") and not store.is_seen("b")
 
 
 def test_set_password_moves_current_to_old_and_new_salt(store):
@@ -171,9 +244,28 @@ def test_set_password_moves_current_to_old_and_new_salt(store):
 def test_unreadable_password_flag(store):
     store.save_connection("1.2.3.4", 6443, "#FF7B72")
     store.set_password("1.2.3.4", 6443, "first-password-1")
-    raw(store, "UPDATE connections SET password = 'e1:AAAA'")
+    reseal_contact(store, "1.2.3.4:6443", password="", pw_unreadable=True)
     [c] = store.connections()
     assert c.password == "" and c.password_unreadable and c.encrypted is False
+    store.set_password("1.2.3.4", 6443, "second-password-2")
+    [c] = store.connections()
+    assert (c.password, c.old_password, c.password_unreadable, c.encrypted) == (
+        "second-password-2", "", False, True)
+    reseal_contact(store, "1.2.3.4:6443", pw_unreadable=True)
+    store.set_password("1.2.3.4", 6443, "")
+    assert not store.connections()[0].password_unreadable
+
+
+def test_missing_blob_keys_read_as_defaults(store):
+    store.save_connection("1.2.3.4", 6443, "#FF7B72", "Bob")
+    rows = RowCipher(store.vault)
+    fp = rows.fingerprint("conn", "1.2.3.4:6443")
+    [(row_id,)] = raw(store, "SELECT id FROM connections2")
+    raw(store, "UPDATE connections2 SET data = ?", rows.seal("connections2", row_id, fp,
+                                                             {"ip": "1.2.3.4", "port": 6443}))
+    [c] = store.connections()
+    assert (c.key, c.color, c.nickname, c.password, c.old_password, c.send_salt, c.password_unreadable) == (
+        "1.2.3.4:6443", "", "", "", "", b"", False)
 
 
 def test_undecrypted_roundtrip_and_resolve(store):
@@ -214,25 +306,29 @@ def test_seen_ids_and_prune(store):
     store.add_seen("a", "2026-01-01 00:00:00")  # duplicate is harmless
     store.add_seen("b", "2026-02-01 00:00:00")
     assert store.is_seen("a") and store.is_seen("b")
-    assert store.prune_seen("2026-01-15 00:00:00") == 1
+    raw(store, "INSERT INTO seen2 (fp, data) VALUES ('junk', 'r1:AAAA')")  # won't open: pruned too
+    assert store.prune_seen("2026-01-15 00:00:00") == 2
     assert not store.is_seen("a") and store.is_seen("b")
+    assert raw(store, "SELECT COUNT(*) FROM seen2") == [(1,)]
 
 
-def test_reset_encrypted_data(store):
+def test_reset_removes_contacts_keeps_settings(store):
     store.save_connection("1.2.3.4", 6443, "#FF7B72", "Bob")
     store.set_password("1.2.3.4", 6443, "first-password-1")
     store.save_message(msg("1.2.3.4", 6443, "secret", "2026-01-01 00:00:01"))
     store.add_seen("a", "2026-01-01 00:00:00")
     store.set_setting("theme", "dark")
+    assert len(store.connections()) == 1
     store.reset_encrypted_data()
     assert store.vault is None
-    assert store.messages() == [] and not store.is_seen("a")
     assert store.get_setting(DB_KEY_SETTING) is None
     assert store.get_setting("theme") == "dark"
-    [c] = store.connections()
-    assert (c.key, c.color, c.nickname, c.password, c.old_password, c.send_salt) == (
-        "1.2.3.4:6443", "#FF7B72", "", "", "", b"")
-    assert not c.password_unreadable
+    assert raw(store, "SELECT COUNT(*) FROM connections2") == [(0,)]
+    assert raw(store, "SELECT COUNT(*) FROM seen2") == [(0,)]
+    store.vault, setting = Vault.create(TEST_PW)
+    store.set_setting(DB_KEY_SETTING, setting)
+    assert store.connections() == [] and store.messages() == [] and not store.is_seen("a")
+    assert store.get_setting("theme") == "dark"
 
 
 def test_reset_vacuum_failure_still_closes_the_vault(store, monkeypatch):

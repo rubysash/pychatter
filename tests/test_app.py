@@ -24,6 +24,7 @@ from chatter.encryption_badge import ALL_TEXT, SOME_TEXT
 from chatter.keyring import UnreadablePasswordError
 from chatter.network import send_message
 from chatter.resolver import Resolver
+from chatter.rows import RowCipher
 from chatter.server_dialog import ServerDialog
 from chatter.storage import Message
 from chatter.theme import DEFAULT_LIST_PANE_WIDTH, MIN_LIST_PANE_WIDTH, current_palette, frame_bg
@@ -688,12 +689,17 @@ def test_current_password_forgets_old_one(app, tk_root):
 
 
 def make_unreadable(app, key):
-    ip, port = key.split(":")
-    conn = sqlite3.connect(app.store.db_path)
+    store = app.store
+    rows = RowCipher(store.vault)
+    fp = rows.fingerprint("conn", key)
+    conn = sqlite3.connect(store.db_path)
     with conn:
-        conn.execute("UPDATE connections SET password = 'e1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' "
-                     "WHERE ip = ? AND port = ?", (ip, int(port)))
+        [(row_id, blob)] = conn.execute("SELECT id, data FROM connections2 WHERE fp = ?", (fp,)).fetchall()
+        data = rows.open("connections2", row_id, fp, blob) | {"password": "", "pw_unreadable": True}
+        conn.execute("UPDATE connections2 SET data = ? WHERE id = ?",
+                     (rows.seal("connections2", row_id, fp, data), row_id))
     conn.close()
+    store.vault = store.vault  # drop the store's cached contacts: the file changed under it
     app.connections.reload()
 
 
@@ -758,12 +764,14 @@ def test_old_seen_ids_pruned_at_load(tk_root, store, dialogs):
 
 
 def seen_at(app, msg_id):
+    rows = RowCipher(app.store.vault)
+    fp = rows.fingerprint("seen", msg_id)
     conn = sqlite3.connect(app.store.db_path)
     try:
-        [(at,)] = conn.execute("SELECT at FROM seen_ids WHERE id = ?", (msg_id,)).fetchall()
+        [(blob,)] = conn.execute("SELECT data FROM seen2 WHERE fp = ?", (fp,)).fetchall()
     finally:
         conn.close()
-    return at
+    return rows.open("seen2", 0, fp, blob)["at"]
 
 
 def local(seconds):

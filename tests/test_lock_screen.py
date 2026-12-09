@@ -510,6 +510,7 @@ def test_default_ask_reset_requires_typing_reset(tk_root, parts, monkeypatch):
     monkeypatch.setattr(simpledialog, "askstring", fake)
     assert lock._ask_reset() is True
     assert seen == [("Reset PyChatter", RESET_WARNING, {"parent": tk_root})]
+    assert "contacts" in seen[0][1]
     monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: "reset")
     assert lock._ask_reset() is False
     monkeypatch.setattr(simpledialog, "askstring", lambda *a, **k: None)

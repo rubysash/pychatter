@@ -20,8 +20,8 @@ RULES_HINT = ("At least 12 characters with upper and lower case, a number and a 
               "(plain keyboard characters only).")
 ENCRYPTION_HINT = ("Your chat history is encrypted with this password. "
                    "If you forget it, the history can't be recovered.")
-RESET_WARNING = ("Resetting permanently scrambles all chat history, nicknames and connection passwords. "
-                 "They cannot be recovered.\n\nType RESET to continue.")
+RESET_WARNING = ("Resetting permanently deletes all contacts, chat history, nicknames and connection "
+                 "passwords. They cannot be recovered.\n\nType RESET to continue.")
 SCRUB_FAILED = "History deleted, but old encrypted data may remain in the file's free space"
 
 
