@@ -40,11 +40,7 @@ a name in the log shows when the message was sent and from which IP.*
    Cloudflare relay you host, so neither side needs a port forward, messages arrive in real time and wait
    while the other person is offline. Encrypted end to end; the relay only sees scrambled data. Comes
    with a diagram and setup instructions. Files can then also go through the relay.
-4. Small fixes: the header can lose a few pixels at 200% display scaling and the minimum window width;
-   Lock Settings… and the Help dialogs still open from the lock screen; an auto-delete rule saved while a
-   run is going waits for the next hourly run for the messages that run already passed; **Settings >
-   Auto-delete…** doesn't scroll, so a long contact list can push Save off-screen (Enter still saves);
-   `tools/db_manager.py` still reads the 2.5 tables.
+4. Small fix: the header can lose a few pixels at 200% display scaling and the minimum window width.
 
 ## etc
 
@@ -64,10 +60,8 @@ a name in the log shows when the message was sent and from which IP.*
   `server_dialog.py`, `add_connection_dialog.py`, `password_dialog.py`, `encryption_badge.py`, `menus.py`,
   `widgets.py`, ...)
 - `tests/` - pytest suite
-- `tools/` - standalone helper scripts (wav generator, DB dumper, ...), not used by the app
-  (`db_manager.py` is experimental). Run them from the repo root, e.g. `python tools/make_wavs.py`;
-  they need `requirements-dev.txt`. `db_manager.py` still reads the 2.5 tables, so it finds nothing in a
-  2.6 database.
+- `tools/` - standalone helper scripts (wav generator, DB dumper, ...), not used by the app. Run them
+  from the repo root, e.g. `python tools/make_wavs.py`; they need `requirements-dev.txt`.
 
 ## Lock screen
 
@@ -244,6 +238,16 @@ anyone who sees the lookup what it is. Use something neutral.
 password). But anyone watching the network (your ISP, the owner of the network you're on) can see that your
 IP is talking to theirs, when, and roughly how much. Encrypted DNS hides the name you looked up, not who you
 then connect to. Relay mode (planned) will hide who you talk to from your own network.
+
+## Changes in 2.6.1
+
+- **Auto-delete re-runs after a save made mid-run:** a rule saved while a run is going now gets one more
+  run right after it, instead of waiting up to an hour for the rows that run had already passed.
+- **Settings > Auto-delete… scrolls:** with more than 10 contacts the rows scroll (mouse wheel too) and
+  Save, Set all and Unknown senders stay in view; contacts with the same name show their address too.
+- **Lock Settings… and the Help dialogs** no longer open from the lock screen.
+- **Removed `tools/db_manager.py`:** an old experimental helper (unauthenticated AES-CBC, its own tables)
+  that never matched the app's database format.
 
 ## Changes in 2.6.0
 
