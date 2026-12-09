@@ -119,6 +119,10 @@ def test_safe_name_cases():
     assert safe_name("") == "file"
     assert len(safe_name("x" * 500 + ".jpg")) == 200 and safe_name("x" * 500 + ".jpg").endswith(".jpg")
     assert safe_name("x" * 500) == "x" * 200
+    rlo = chr(0x202E)  # right-to-left override
+    assert safe_name(f"invoice{rlo}fdp.exe") == "invoicefdp.exe"
+    bidi = "".join(map(chr, (0x202A, 0x202B, 0x202C, 0x202D, 0x2066, 0x2067, 0x2068, 0x2069, 0x200E, 0x200F)))
+    assert safe_name(f"a{bidi}b.txt") == "ab.txt"
 
 
 def good_offer(**changes) -> dict:
@@ -403,11 +407,134 @@ def test_prune_after_delete_logs_cancels_quietly(env):
 
 
 def test_forget_clears_everything_quietly(env):
+    file_id, _ = env.offer(size=10)
     env.offer(size=10)
-    env.offer(size=10)
+    env.offer(size=-1)  # leaves a notice waiting
     env.events.sent.clear()
     env.fm.forget()
     assert env.expected() == set() and env.fm.live() == {} and env.events.sent == []
+    assert env.fm.take_notices() == []
+    env.fm.on_event("file_finished", file_id, "done", "")
+    env.control({"kind": "file_cancel", "file_id": file_id})
+    assert env.state(file_id) == "receiving" and env.events.sent == [] and env.fm.take_notices() == []
+
+
+def out_row(env, state: str = "offered", offered_at: str = "", disk: str = "", conn_key: str = KEY) -> str:
+    """Save one of this side's own file rows (as send_file would leave it) and return its id."""
+    addr, port = (ADDR, PORT) if conn_key == KEY else (OTHER_ADDR, OTHER_PORT)
+    info = FileInfo(secrets.token_hex(16), "o.bin", 10, "ab" * 32, state=state, path="C:/x/o.bin",
+                    offered_at=offered_at, key=secrets.token_bytes(32) if disk else None, disk=disk)
+    env.store.save_message(Message("2026-12-09 10:00:00", addr, port, "o.bin", "out", peer=addr, file=info))
+    return info.id
+
+
+def test_expire_skips_rows_without_a_readable_offer_time(env):
+    now = datetime.datetime.now()
+    day_old = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    old = out_row(env, offered_at=day_old)
+    env.store.files_dir.mkdir(parents=True, exist_ok=True)
+    shot_disk = "1" * 32
+    (env.store.files_dir / shot_disk).write_bytes(b"sealed screenshot")
+    shot = out_row(env, offered_at=day_old, disk=shot_disk)
+    empty, garbage = out_row(env, offered_at=""), out_row(env, offered_at="sometime last week")
+    env.fm.load()  # also expires with today's date: nothing is old enough yet
+    assert {env.state(i) for i in (old, shot, empty, garbage)} == {"offered"}
+    env.fm.expire(now + datetime.timedelta(days=31))
+    for file_id in (old, shot):
+        row = env.row(file_id)
+        assert row.file.state == "not_accepted" and row.file.path == "" and row.file.disk == ""
+    assert not (env.store.files_dir / shot_disk).exists()
+    for file_id in (empty, garbage):
+        assert env.state(file_id) == "offered" and env.row(file_id).file.path == "C:/x/o.bin"
+    assert env.events.sent == []
+
+
+def test_out_controls_only_from_the_files_contact(env):
+    file_id = out_row(env)
+    env.fm.load()
+    assert env.control({"kind": "file_accept", "file_id": file_id, "first": 0}, conn_key=OTHER_KEY) is False
+    assert env.control({"kind": "file_decline", "file_id": file_id}, conn_key=OTHER_KEY) is False
+    assert env.state(file_id) == "offered" and env.events.sent == [] and env.fm.live() == {}
+    env.control({"kind": "file_decline", "file_id": file_id})
+    assert env.state(file_id) == "declined" and env.events.sent == []
+
+
+def test_accept_for_an_ended_out_row_answers_no_longer_available(env):
+    ids = [out_row(env, state=s) for s in ("done", "declined", "cancelled", "failed", "not_accepted",
+                                             "deleted")]
+    env.fm.load()
+    for file_id in ids:
+        env.control({"kind": "file_accept", "file_id": file_id, "first": 0})
+    cancel = {"kind": "file_cancel", "reason": "no longer available"}
+    assert env.events.sent == [(ADDR, PORT, {**cancel, "file_id": i}) for i in ids]
+
+
+def test_receiver_cancel_with_reason_fails_out_row(env):
+    file_id = out_row(env)
+    env.fm.load()
+    env.control({"kind": "file_cancel", "file_id": file_id, "reason": "couldn't save the file (full)"})
+    row = env.row(file_id)
+    assert row.file.state == "failed" and row.file.reason == "couldn't save the file (full)"
+
+
+def test_offer_that_cannot_be_sent_fails(env):
+    file_id = out_row(env)
+    env.fm.load()
+    env.fm.on_event("control_failed", {"kind": "file_offer", "file_id": file_id}, OSError("refused"))
+    row = env.row(file_id)
+    assert row.file.state == "failed" and row.file.reason == "couldn't reach Bob"
+
+
+def test_cancel_and_delete_unfinished_out_rows_tell_the_receiver(env):
+    env.store.files_dir.mkdir(parents=True, exist_ok=True)
+    shot_disk = "2" * 32
+    (env.store.files_dir / shot_disk).write_bytes(b"sealed screenshot")
+    cancelled, deleted = out_row(env, disk=shot_disk), out_row(env, state="interrupted")
+    finished = out_row(env, state="done")
+    env.fm.load()
+    env.fm.cancel(cancelled)
+    row = env.row(cancelled)
+    assert row.file.state == "cancelled" and row.file.disk == ""
+    assert not (env.store.files_dir / shot_disk).exists()
+    env.fm.delete_file(deleted)
+    env.fm.delete_file(finished)
+    assert env.state(deleted) == "deleted" and env.state(finished) == "deleted"
+    assert env.events.sent == [(ADDR, PORT, {"kind": "file_cancel", "file_id": cancelled}),
+                               (ADDR, PORT, {"kind": "file_cancel", "file_id": deleted})]
+
+
+def test_send_file_prepares_then_offers(env, tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"some notes")
+    assert env.fm.send_file(KEY, path) is None
+    row = env.store.file_messages()[-1]
+    assert row.direction == "out" and row.file.state == "preparing" and row.file.mime == "text/plain"
+    assert row.file.mtime_ns == path.stat().st_mtime_ns and row.file.path == str(path)
+    deadline = time.monotonic() + 5
+    while not env.events.posted:
+        assert time.monotonic() < deadline, "no file_prepared"
+        time.sleep(0.01)
+    env.fm.close(5)
+    (event,) = env.events.posted
+    assert event == ("file_prepared", row.file.id, hashlib.sha256(b"some notes").hexdigest(), None, "")
+    env.fm.on_event(*event)
+    row = env.row(row.file.id)
+    assert row.file.state == "offered" and row.file.offered_at
+    assert env.events.sent == [(ADDR, PORT, {
+        "kind": "file_offer", "file_id": row.file.id, "name": "notes.txt", "size": 10,
+        "sha256": hashlib.sha256(b"some notes").hexdigest(), "mime": "text/plain", "thumb": None})]
+
+
+def test_file_changed_while_preparing_fails(env, tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"some notes")
+    env.fm.send_file(KEY, path)
+    file_id = env.store.file_messages()[-1].file.id
+    path.write_bytes(b"other, longer notes")
+    env.fm.on_event("file_prepared", file_id, "ab" * 32, None, "")
+    row = env.row(file_id)
+    assert row.file.state == "failed" and row.file.reason == "the file changed" and env.events.sent == []
+    env.fm.close(5)
 
 
 def test_accept_failed_to_send_becomes_interrupted(env):

@@ -1,18 +1,23 @@
 """File lines: offers, the automatic-download rules, transfers and their storage states.
 
 FileManager runs on the Tk thread only. It turns sealed control messages (file_offer,
-file_accept, file_decline, file_cancel) and the events transfer and save threads post into
-the state of the file's message row, and tells the other side about this side's own Accept,
-Decline, Cancel and Delete file. Auto-delete, Delete Logs, Erase and a lock reset reach it
-through prune() and forget(), which never send anything.
+file_accept, file_decline, file_cancel) and the events transfer, prepare and save threads
+post into the state of the file's message row, sends this side's own files and screenshots,
+and tells the other side about this side's own Accept, Decline, Cancel and Delete file.
+Auto-delete, Delete Logs, Erase and a lock reset reach it through prune() and forget(),
+which never send anything.
 """
 
 import base64
 import datetime
+import hashlib
+import mimetypes
 import re
 import secrets
 import shutil
+import stat
 import threading
+import time
 import unicodedata
 from collections.abc import Callable
 from contextlib import suppress
@@ -22,12 +27,21 @@ from pathlib import Path
 from chatter import crypto
 from chatter.address import format_key
 from chatter.config import TIME_FORMAT
-from chatter.file_store import EncryptedFile, piece_count
+from chatter.file_store import EncryptedFile, hash_file, piece_count
 from chatter.keyring import Decoded, KeyRing
 from chatter.messaging import MessageEvents
 from chatter.storage import ChatStore, Connection, FileInfo, Message
-from chatter.thumbs import THUMB_MAX_BYTES
-from chatter.transfer import Expected, InboundRegistry, PlainSource
+from chatter.thumbs import THUMB_MAX_BYTES, is_image_mime, make_thumbnail
+from chatter.transfer import (
+    MAX_UPLOADS,
+    RETRY_DELAYS,
+    Expected,
+    InboundRegistry,
+    PlainSource,
+    StoredSource,
+    UploadJob,
+    upload,
+)
 
 DISK_MARGIN = 1 << 30  # free space a download must leave on the disk
 OFFER_DAYS = 30  # an offer nobody answered expires after this (the replay-protection window)
@@ -38,10 +52,14 @@ MAX_REASON = 200
 MAX_PREVIEW_BYTES = 64 << 20  # open_bytes() refuses larger files
 BROKEN_OFFER = "Ignored a broken file offer from {name}"
 OCTET_STREAM = "application/octet-stream"
+NO_LONGER = "no longer available"  # the reason sent for an accept that came too late
+THEY_STOPPED = "the other side stopped the transfer"
 
 OFFER, ACCEPT, DECLINE, CANCEL = "file_offer", "file_accept", "file_decline", "file_cancel"
 
 _IN_ACTIVE = ("receiving", "interrupted")  # an incoming file whose transfer may still post events
+_OUT_OPEN = ("offered", "sending", "interrupted")  # an offer sent and not ended: the receiver may answer
+_OUT_ENDED = ("done", "declined", "cancelled", "failed", "not_accepted", "deleted")
 _RESERVED = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
                        *(f"LPT{i}" for i in range(1, 10))})
 _FORBIDDEN = frozenset('<>:"|?*')
@@ -52,9 +70,12 @@ _THUMB_B64_MAX = 4 * -(-THUMB_MAX_BYTES // 3)  # longest base64 text of an accep
 
 def safe_name(name: str) -> str:
     """A file name from the other side made safe to show and to suggest in Save as…: no
-    directories, control or forbidden characters, Windows device names or overlong names."""
+    directories, control, format or forbidden characters, Windows device names or overlong names."""
     name = re.split(r"[/\\]", name)[-1]
-    name = "".join(ch for ch in name if ch not in _FORBIDDEN and unicodedata.category(ch) != "Cc")
+    # Cf: invisible format characters such as U+202E (right-to-left override), which can make
+    # "invoice<U+202E>fdp.exe" show as "invoiceexe.pdf".
+    name = "".join(ch for ch in name
+                   if ch not in _FORBIDDEN and unicodedata.category(ch) not in ("Cc", "Cf"))
     name = name.strip(" .")
     if name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED:  # CON, con.txt, LPT1.tar.gz, ...
         name = "_" + name
@@ -110,6 +131,10 @@ def auto_accept(contact: Connection, size: int, day: str, auto_mb: int, daily: i
             and free >= size + DISK_MARGIN)
 
 
+def _now() -> str:
+    return datetime.datetime.now().strftime(TIME_FORMAT)
+
+
 def _disk_free(path: Path) -> int:
     """Free bytes on the disk holding `path` (or its nearest existing parent)."""
     path = Path(path)
@@ -127,10 +152,15 @@ class FileManager:
         self.events = events
         self.name_for = name_for  # contact key -> the name the UI shows
         self._disk_free = disk_free
+        self._keyring = keyring
         self.registry = InboundRegistry(keyring)
+        self.retry_delays: tuple[float, ...] = RETRY_DELAYS  # an upload's reconnect waits; tests shorten them
+        self._slots = threading.Semaphore(MAX_UPLOADS)  # shared by every upload
         self._rows: dict[str, int] = {}  # file id -> message row id
         self._live: dict[str, tuple[str, int]] = {}  # file id -> (sending|receiving|saving, percent)
         self._saves: dict[str, threading.Event] = {}  # file id -> cancel of its running Save as…
+        self._out: dict[str, threading.Event] = {}  # file id -> cancel of its running prepare or upload
+        self._threads: list[threading.Thread] = []  # every thread started, for close()
         self._notices: list[str] = []
 
     # ---- shared helpers ----
@@ -198,7 +228,22 @@ class FileManager:
     def _halt(self, file_id: str) -> None:
         """Stop whatever runs for this file, quietly."""
         self.registry.cancel(file_id)
+        self._stop_out(file_id)
         self._stop_save(file_id)
+
+    def _start(self, target: Callable[..., None], args: tuple, name: str) -> None:
+        """Run `target` on a daemon thread that close() waits for."""
+        self._threads = [t for t in self._threads if t.is_alive()]
+        thread = threading.Thread(target=target, args=args, daemon=True, name=name)
+        self._threads.append(thread)
+        thread.start()
+
+    def _stop_out(self, file_id: str) -> None:
+        """Stop this side's preparing or uploading of the file. An event it already posted may
+        still arrive: the row's new state makes it ignored."""
+        cancel = self._out.pop(file_id, None)
+        if cancel is not None:
+            cancel.set()
 
     def _stop_save(self, file_id: str) -> None:
         cancel = self._saves.pop(file_id, None)
@@ -260,13 +305,29 @@ class FileManager:
         self.store.sweep_files()
 
     def forget(self) -> None:
-        """Erase or lock reset: stop every transfer and save and forget every file. Sends nothing."""
-        self.registry.cancel_all()
-        for cancel in self._saves.values():
-            cancel.set()
-        self._saves.clear()
+        """Erase or lock reset: stop every transfer and save and forget every file and notice.
+        Sends nothing."""
+        self._stop_all()
         self._rows.clear()
         self._live.clear()
+        self._notices.clear()
+
+    def close(self, timeout: float) -> None:
+        """Quitting: stop every transfer, preparation and save, and wait up to `timeout` seconds
+        in all for their threads. Rows keep their states (load() marks a sending one interrupted)."""
+        self._stop_all()
+        self._live.clear()
+        deadline = time.monotonic() + timeout
+        for thread in self._threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        self._threads = [t for t in self._threads if t.is_alive()]
+
+    def _stop_all(self) -> None:
+        self.registry.cancel_all()
+        for cancel in (*self._out.values(), *self._saves.values()):
+            cancel.set()
+        self._out.clear()
+        self._saves.clear()
 
     def live(self) -> dict[str, tuple[str, int]]:
         return dict(self._live)
@@ -293,9 +354,29 @@ class FileManager:
         m = self._message(file_id) if isinstance(file_id, str) else None
         if m is None or self._contact_key(m) != conn_key:  # only the file's own contact
             return False
-        if m.direction == "in" and kind == CANCEL:
+        if m.direction == "out":
+            self._answered(m, kind, ctl.get("reason"))
+        elif kind == CANCEL:
             self._cancelled_by_sender(m, ctl.get("reason"))
         return False
+
+    def _answered(self, m: Message, kind: object, reason: object) -> None:
+        """The receiver's accept, decline or cancel of a file this side offered."""
+        state = m.file.state
+        if kind == ACCEPT:
+            if state in ("offered", "interrupted") or (state == "sending" and m.file.id not in self._out):
+                self._start_upload(m)
+            elif state in _OUT_ENDED:
+                self._send(m, CANCEL, reason=NO_LONGER)
+        elif kind in (DECLINE, CANCEL) and state in _OUT_OPEN:
+            self._stop_out(m.file.id)
+            if kind == DECLINE:
+                changes = {"state": "declined"}
+            elif isinstance(reason, str) and reason:
+                changes = {"state": "failed", "reason": reason[:MAX_REASON]}
+            else:
+                changes = {"state": "cancelled"}
+            self._update(m, **self._drop_stored(m), **changes)
 
     def _on_offer(self, message: Message, contact: Connection, ctl: dict) -> bool:
         offer = parse_offer(ctl)
@@ -353,10 +434,19 @@ class FileManager:
         if m.direction == "in" and m.file.state in _IN_ACTIVE:
             self._stop_in(m, state="cancelled")
             self._send(m, CANCEL)
+        elif m.direction == "out" and m.file.state in ("preparing", *_OUT_OPEN):
+            self._stop_out(file_id)
+            self._update(m, state="cancelled", **self._drop_stored(m))
+            self._send(m, CANCEL)
 
     def resume(self, file_id: str) -> None:
-        m = self._incoming(file_id, "interrupted")
-        if m is None or m.file.key is None or not m.file.disk:
+        m = self._message(file_id)
+        if m is None or m.file.state != "interrupted":
+            return
+        if m.direction == "out":
+            self._start_upload(m)
+            return
+        if m.file.key is None or not m.file.disk:
             return
         f = m.file
         first = EncryptedFile(self.store.stored_path(f.disk), f.key, f.id).pieces_on_disk(f.size)
@@ -382,14 +472,121 @@ class FileManager:
         if m is not None:
             self._update(m, state="deleted", path="", thumb=None, **self._drop_stored(m))
 
-    # ---- events from transfer and save threads ----
+    # ---- sending ----
+
+    def _password_contact(self, conn_key: str) -> tuple[Connection | None, str | None]:
+        """(the contact, None), or (None, why files can't go to it)."""
+        contact = self._contact(conn_key)
+        if contact is None or not contact.encrypted:
+            return None, f"Set a password for {self.name_for(conn_key)} to send files"
+        return contact, None
+
+    def send_file(self, conn_key: str, path: Path) -> str | None:
+        """Offer the file at `path` (read where it is, never copied) to a contact; returns why
+        it can't be sent, or None. The line shows `preparing` while a thread hashes the file
+        (and makes an image's thumbnail); file_prepared then sends the offer."""
+        contact, problem = self._password_contact(conn_key)
+        if contact is None:
+            return problem
+        path = Path(path)
+        try:
+            st = path.stat()
+        except OSError:
+            return "Pick a file to send"
+        if not stat.S_ISREG(st.st_mode):
+            return "Pick a file to send"
+        if st.st_size > MAX_FILE_SIZE:
+            return "Files can be at most 32 GB"
+        mime = mimetypes.guess_type(path.name)[0] or OCTET_STREAM
+        info = FileInfo(secrets.token_hex(16), safe_name(path.name), st.st_size, "", mime=mime,
+                        state="preparing", path=str(path), mtime_ns=st.st_mtime_ns)
+        self._rows[info.id] = self.store.save_message(
+            Message(_now(), contact.ip, contact.port, info.name, "out", peer=contact.ip, file=info))
+        cancel, post = threading.Event(), self.events.poster()
+        self._out[info.id] = cancel
+
+        def prepare() -> None:
+            sha256, thumb, error = "", None, ""
+            try:
+                sha256 = hash_file(path, cancel)
+                if is_image_mime(mime) and not cancel.is_set():
+                    thumb = make_thumbnail(path)
+            except OSError as e:
+                error = f"can't read the file ({e})"
+            if not cancel.is_set():
+                post("file_prepared", info.id, sha256, thumb, error)
+
+        self._start(prepare, (), f"prepare {info.id[:8]}")
+        return None
+
+    def send_screenshot(self, conn_key: str, png: bytes) -> str | None:
+        """Offer a pasted screenshot; returns why it can't be sent, or None. It has no file of
+        its own, so it is kept encrypted in files/ under its own key, like a received file."""
+        contact, problem = self._password_contact(conn_key)
+        if contact is None:
+            return problem
+        name = f"screenshot-{datetime.datetime.now():%Y%m%d-%H%M%S}.png"
+        file_id, key, disk = secrets.token_hex(16), secrets.token_bytes(32), secrets.token_hex(16)
+        ef = EncryptedFile(self.store.stored_path(disk), key, file_id)
+        try:
+            self.store.files_dir.mkdir(parents=True, exist_ok=True)
+            ef.write_all(png)
+        except OSError as e:
+            with suppress(OSError):
+                ef.delete()
+            return f"Couldn't keep the screenshot ({e})"
+        info = FileInfo(file_id, name, len(png), hashlib.sha256(png).hexdigest(), "image/png",
+                        make_thumbnail(png), state="offered", key=key, disk=disk, offered_at=_now())
+        m = Message(_now(), contact.ip, contact.port, name, "out", peer=contact.ip, file=info)
+        self._rows[file_id] = self.store.save_message(m)
+        self._send_offer(m)
+        return None
+
+    def _send_offer(self, m: Message) -> None:
+        f = m.file
+        self._send(m, OFFER, name=f.name, size=f.size, sha256=f.sha256, mime=f.mime,
+                   thumb=base64.b64encode(f.thumb).decode() if f.thumb else None)
+
+    def _on_prepared(self, m: Message, sha256: str, thumb: bytes | None, error: str) -> None:
+        if m.direction != "out" or m.file.state != "preparing":
+            return
+        self._out.pop(m.file.id, None)  # its thread has ended
+        f = m.file
+        problem = error or PlainSource(Path(f.path), f.size, f.mtime_ns).problem()  # changed while hashing?
+        if problem:
+            self._update(m, state="failed", reason=problem)
+            return
+        m = self._update(m, sha256=sha256, thumb=thumb, offered_at=_now(), state="offered")
+        if m is not None:
+            self._send_offer(m)
+
+    def _start_upload(self, m: Message) -> None:
+        """Stream the file to the receiver on a thread: from the original file, or from the
+        stored copy of a screenshot. The receiver's first reply says where to start."""
+        f = m.file
+        m = self._update(m, state="sending")
+        if m is None:
+            return
+        if f.disk and f.key is not None:
+            source = StoredSource(EncryptedFile(self.store.stored_path(f.disk), f.key, f.id))
+        else:
+            source = PlainSource(Path(f.path), f.size, f.mtime_ns)
+        cancel = threading.Event()
+        job = UploadJob(f.id, self._contact_key(m), m.peer or m.ip, m.port, f.size, source,
+                        self.events.poster(), cancel)
+        self._out[f.id] = cancel
+        self._live[f.id] = ("sending", 0)
+        self._start(upload, (job, self._keyring, self._slots, self.retry_delays), f"upload {f.id[:8]}")
+
+    # ---- events from transfer, prepare and save threads ----
 
     def on_event(self, kind: str, *args) -> None:
         """A file event or control outcome taken from MessageEvents (generation stripped)."""
         if kind == "control_failed":
             self._control_failed(*args)
             return
-        if kind not in ("file_progress", "file_finished", "file_save_progress", "file_saved"):
+        if kind not in ("file_progress", "file_finished", "file_prepared", "file_save_progress",
+                        "file_saved"):
             return
         m = self._message(args[0])
         if m is None:
@@ -398,6 +595,8 @@ class FileManager:
             self._on_progress(m, args[1])
         elif kind == "file_finished":
             self._on_finished(m, args[1], args[2])
+        elif kind == "file_prepared":
+            self._on_prepared(m, *args[1:4])
         elif kind == "file_save_progress":
             self._on_save_progress(m, args[1])
         else:
@@ -406,7 +605,11 @@ class FileManager:
     def _on_progress(self, m: Message, pieces: int) -> None:
         # A user Cancel does not change the event generation: events from before it still
         # arrive, and are ignored once the row stopped transferring.
-        if m.direction != "in" or m.file.state not in _IN_ACTIVE:
+        if m.direction == "out":
+            if m.file.state == "sending":  # the first one is the receiver's resume point
+                self._set_progress(m.file.id, "sending", m.file.size, pieces)
+            return
+        if m.file.state not in _IN_ACTIVE:
             return
         if m.file.state == "interrupted":  # the sender's retry reconnected
             m = self._update(m, state="receiving")
@@ -415,7 +618,10 @@ class FileManager:
         self._set_progress(m.file.id, "receiving", m.file.size, pieces)
 
     def _on_finished(self, m: Message, outcome: str, reason: str) -> None:
-        if m.direction != "in" or m.file.state not in _IN_ACTIVE:
+        if m.direction == "out":
+            self._upload_finished(m, outcome, reason)
+            return
+        if m.file.state not in _IN_ACTIVE:
             return
         if outcome == "done":
             self._update(m, state="done")
@@ -423,6 +629,21 @@ class FileManager:
             self._update(m, state="failed", reason=reason, **self._drop_stored(m))
         elif outcome == "interrupted":  # the registry keeps expecting it, for the sender's retries
             self._update(m, state="interrupted")
+
+    def _upload_finished(self, m: Message, outcome: str, reason: str) -> None:
+        if m.file.state != "sending":
+            return
+        self._out.pop(m.file.id, None)  # its thread has ended
+        if outcome == "done":
+            self._update(m, state="done")
+        elif outcome == "interrupted":
+            self._update(m, state="interrupted")
+        elif outcome == "refused":
+            self._update(m, state="failed", reason=THEY_STOPPED)
+        elif outcome in ("failed", "source_failed"):
+            self._update(m, state="failed", reason=reason)
+            if outcome == "source_failed":  # the receiver waits for pieces that won't come
+                self._send(m, CANCEL, reason=reason)
 
     def _control_failed(self, ctl: object, error: object) -> None:
         if not isinstance(ctl, dict):
@@ -433,6 +654,8 @@ class FileManager:
             return
         if kind == ACCEPT and m.direction == "in" and m.file.state == "receiving":
             self._update(m, state="interrupted")  # Resume sends the accept again
+        elif kind == OFFER and m.direction == "out" and m.file.state == "offered":
+            self._update(m, state="failed", reason=f"couldn't reach {self.name_for(self._contact_key(m))}")
         elif kind in (DECLINE, CANCEL):
             self._notice(f"Couldn't tell {self.name_for(self._contact_key(m))} about {m.file.name}: {error}")
 
@@ -470,7 +693,7 @@ class FileManager:
                 error = str(e) or type(e).__name__
             report("file_saved", file_id, str(dest), error)
 
-        threading.Thread(target=run, daemon=True, name=f"save {file_id[:8]}").start()
+        self._start(run, (), f"save {file_id[:8]}")
 
     def _on_save_progress(self, m: Message, done: int) -> None:
         if m.file.id in self._saves:
