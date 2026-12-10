@@ -259,6 +259,11 @@ message's age is counted from its time, and it follows the rule of the contact t
 the name and auto-delete leaves it alone. Delete Logs and Erase everything still remove kept messages, and
 Delete Logs' question says how many kept messages it will delete.
 
+**Delete messages.** Right-click a message and choose **Delete message…** to remove just that one from your
+log, or highlight a range of lines, right-click inside the highlight and choose **Delete N messages…**. Kept
+messages are never deleted this way; the question says how many are skipped. Only your copy goes, and a
+received file's stored copy goes with its line.
+
 **Erase everything.** **Settings > Erase everything…** (only while unlocked) wipes your contacts, all chat
 history, saved connection passwords, the recent message ids, your settings (all but the idle-lock minutes)
 and the old unencrypted v1 backup (`chat_app-v1-unencrypted*.db`) if there is one, then scrubs the file.
@@ -292,6 +297,13 @@ password). But anyone watching the network (your ISP, the owner of the network y
 IP is talking to theirs, when, and roughly how much. A file goes over a connection of its own that starts
 with a visible `PCF1` marker, and its size shows roughly the file's size. Encrypted DNS hides the name you
 looked up, not who you then connect to. Relay mode (planned) will hide who you talk to from your own network.
+
+## Changes in 2.8.0
+
+- Right-click a message and choose **Delete message…** to remove it from your log. Highlight several lines
+  first (drag, or Ctrl+A) and right-click inside the highlight to delete them all at once.
+- Messages marked Keep are skipped, and the question says how many.
+- Only your copy is deleted; the other person keeps theirs. A received file goes with its line.
 
 ## Changes in 2.7.1
 

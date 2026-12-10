@@ -1534,6 +1534,74 @@ def test_one_kept_message_is_singular(app, dialogs):
         "Are you sure you want to delete all logs for Fay (10.0.6.3), including 1 kept message?"]
 
 
+# Delete messages (v2.8.0)
+def seed_delete(app, count=3):
+    app.add_connection("10.0.7.1", "7000", "Gus", CORAL)
+    for i in range(count):
+        app.store.save_message(Message(f"2026-01-01 00:00:0{i}", "10.0.7.1", 7000, f"m{i}", "in"))
+    app.select_log_filter(format_key("10.0.7.1", 7000))
+    return app.store.messages(peer="10.0.7.1")
+
+
+def questions(dialogs):
+    return [d[1:] for d in dialogs if d[0] == "askyesno"]
+
+
+def test_delete_messages_asks_and_deletes_only_your_copy(app, dialogs):
+    msgs = seed_delete(app)
+    app.delete_messages(msgs[:2])
+    assert questions(dialogs) == [("Delete messages", "Delete 2 messages? Only your copy is deleted.")]
+    assert [m.text for m in app.store.messages()] == ["m2"]
+    assert log_lines(app) == ["Gus: m2"]
+
+
+def test_delete_one_message_question(app, dialogs):
+    msgs = seed_delete(app)
+    app.delete_messages(msgs[:1])
+    assert questions(dialogs) == [("Delete messages", "Delete this message? Only your copy is deleted.")]
+
+
+def test_delete_messages_skips_kept_and_says_so(app, dialogs):
+    msgs = seed_delete(app)
+    app.set_keep(msgs[0], True)
+    app.delete_messages(msgs)
+    assert questions(dialogs)[-1][1] == (
+        "Delete 2 messages? Only your copy is deleted. 1 kept message is skipped.")
+    assert [m.text for m in app.store.messages()] == ["m0"]
+
+
+def test_delete_messages_counts_kept_in_the_question(app, dialogs):
+    msgs = seed_delete(app)
+    app.set_keep(msgs[0], True)
+    app.set_keep(msgs[1], True)
+    app.delete_messages(msgs)
+    assert questions(dialogs)[-1][1] == (
+        "Delete this message? Only your copy is deleted. 2 kept messages are skipped.")
+    assert [m.text for m in app.store.messages()] == ["m0", "m1"]
+
+
+def test_delete_messages_all_kept_asks_nothing(app, dialogs):
+    msgs = seed_delete(app, 2)
+    for m in msgs:
+        app.set_keep(m, True)
+    app.delete_messages(app.store.messages(peer="10.0.7.1"))
+    assert questions(dialogs) == [] and len(app.store.messages()) == 2
+
+
+def test_delete_messages_uses_the_stored_keep(app, dialogs):
+    [stale] = seed_delete(app, 1)
+    app.set_keep(stale, True)
+    app.delete_messages([stale])  # the menu's copy says keep=False
+    assert questions(dialogs) == [] and len(app.store.messages()) == 1
+
+
+def test_delete_messages_answer_no_deletes_nothing(app, monkeypatch):
+    msgs = seed_delete(app)
+    monkeypatch.setattr(app_module.messagebox, "askyesno", lambda *a, **k: False)
+    app.delete_messages(msgs)
+    assert len(app.store.messages()) == 3
+
+
 def test_kept_message_found_by_log_search_still_shows_star(app):
     seed_search(app)
     app.set_keep(app.store.messages(peer="10.0.5.2")[1], True)  # "POTATO salad"

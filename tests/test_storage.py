@@ -1043,6 +1043,57 @@ def test_update_file_on_text_row_is_none(store):
     assert store.update_file(row_id + 5, FileInfo("f" * 32, "a", 1, "0" * 64)) is None
 
 
+# Delete messages
+def _three(store):
+    return [store.save_message(msg("10.0.0.1", 5555, t, f"2026-12-08 10:00:0{i}"))
+            for i, t in enumerate("abc")]
+
+
+def test_delete_messages_deletes_the_given_rows_only(store):
+    a, b, c = _three(store)
+    before = store.view_version(None)
+    assert store.delete_messages([a, c]) == 2
+    assert [m.id for m in store.messages()] == [b]
+    assert store.view_version(None) != before
+
+
+def test_delete_messages_skips_kept(store):
+    a, b = _three(store)[:2]
+    store.set_keep(a, True)
+    assert store.delete_messages([a, b]) == 1
+    assert store.message(a) is not None
+    assert store.message(b) is None
+
+
+def test_delete_messages_rechecks_keep_from_the_row(store):
+    a = _three(store)[0]
+    store.set_keep(a, True)  # after whatever the caller saw
+    assert store.delete_messages([a]) == 0
+    assert store.message(a) is not None
+
+
+def test_delete_messages_leaves_rows_that_wont_open(store):
+    bad = _three(store)[0]
+    raw(store, "UPDATE messages2 SET data = 'r1:garbage' WHERE id = ?", bad)
+    store.vault = store.vault
+    assert store.delete_messages([bad]) == 0
+    assert raw(store, "SELECT id FROM messages2 WHERE id = ?", bad) == [(bad,)]
+
+
+def test_delete_messages_removes_stored_files(store):
+    gone, _ = _file_msg(store, "a.jpg", disk="d1")
+    kept, _ = _file_msg(store, "b.jpg", disk="d2")
+    store.set_keep(kept, True)
+    assert store.delete_messages([gone, kept]) == 1
+    assert not store.stored_path("d1").exists()
+    assert store.stored_path("d2").exists()
+
+
+def test_delete_messages_ignores_missing_ids_and_empty(store):
+    assert store.delete_messages([]) == 0
+    assert store.delete_messages([999]) == 0
+
+
 def test_file_messages_lists_only_files(store):
     store.save_message(msg("10.0.0.2", 6443, "hi", "2026-12-09 10:00:00"))
     first, _ = _file_msg(store, "a.jpg")

@@ -764,6 +764,25 @@ class ChatStore:
                 conn.execute(f"DELETE FROM {_MESSAGES} WHERE id = ?", (msg_id,))
                 changed.append(msg_id)
 
+    def delete_messages(self, ids: Iterable[int]) -> int:
+        """Delete the given message rows, and the stored files of deleted file messages; returns
+        how many rows went. Keep is read from each stored row: kept rows, rows that won't open
+        (so can't be known to be unkept) and ids that no longer exist are left."""
+        disks: list[str] = []
+        with self._message_write() as (conn, rows, changed):
+            for msg_id in dict.fromkeys(ids):
+                current = self._find_message(conn, rows, msg_id)
+                if current is None or current.message.keep:
+                    continue
+                changed.append(msg_id)
+                if current.message.file is not None:
+                    disks.append(current.message.file.disk)
+            if changed:
+                conn.execute("PRAGMA secure_delete = ON")  # before the DELETE opens the transaction
+                conn.executemany(f"DELETE FROM {_MESSAGES} WHERE id = ?", [(i,) for i in changed])
+        self._remove_stored(disks)
+        return len(changed)
+
     def delete_messages_for_peer(self, peer: str) -> int:
         """Delete every message filed under `peer`, and the stored files of its file messages."""
         disks: list[str] = []

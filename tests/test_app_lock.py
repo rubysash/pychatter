@@ -226,6 +226,26 @@ def test_delete_logs_confirmed_after_lock_deletes_nothing(unlocked, dialogs, mon
     assert infos(dialogs) == []
 
 
+def test_delete_messages_confirmed_after_lock_deletes_nothing(unlocked, dialogs, monkeypatch):
+    app = unlocked
+    app.store.save_message(Message("2026-12-07 10:00:00", "10.0.2.1", 7000, "keep me", "in"))
+    messages = app.store.messages()
+    monkeypatch.setattr(messagebox, "askyesno", lock_then_yes(app))
+    app.delete_messages(messages)
+    assert app.lock.try_unlock(PW)
+    assert [m.text for m in app.store.messages()] == ["keep me"]
+    assert infos(dialogs) == []
+
+
+def test_delete_messages_while_locked_asks_nothing(unlocked, dialogs):
+    app = unlocked
+    app.store.save_message(Message("2026-12-07 10:00:00", "10.0.2.1", 7000, "keep me", "in"))
+    messages = app.store.messages()
+    app.lock.lock()
+    app.delete_messages(messages)
+    assert [d for d in dialogs if d[0] == "askyesno"] == []
+
+
 def test_delete_connection_confirmed_after_lock_deletes_nothing(unlocked, dialogs, monkeypatch):
     app = unlocked
     app.store.save_connection("10.0.2.2", 7000, "#FF7B72")

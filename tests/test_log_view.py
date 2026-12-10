@@ -90,7 +90,7 @@ def test_message_menu_checkbutton_reflects_keep_and_calls_back(tk_root):
     plain, on = msg(1), kept(2)
     menu = v.message_menu(plain)
     assert menu.type(0) == "checkbutton" and menu.entrycget(0, "label") == "Keep (never auto-delete)"
-    assert menu.index("end") == 0
+    assert menu.index("end") == 1
     menu.invoke(0)
     assert calls == [(plain, True)]
     menu = v.message_menu(on)
@@ -366,7 +366,7 @@ def test_menu_has_delete_file(tk_root):
     m = fmsg(1, "done")
     menu = v.message_menu(m)
     assert [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)] == [
-        "Keep (never auto-delete)", "Delete file"]
+        "Keep (never auto-delete)", "Delete file", "Delete message…"]
     assert menu.entrycget(1, "state") == "normal"
     menu.invoke(1)
     assert deleted == [m]
@@ -374,10 +374,63 @@ def test_menu_has_delete_file(tk_root):
     assert gone.entrycget(1, "state") == "disabled"
 
 
-def test_text_message_menu_unchanged(tk_root):
+def test_text_message_menu_is_keep_and_delete(tk_root):
     v = LogView(tk_root, lambda p: None)
     menu = v.message_menu(msg(1))
-    assert menu.index("end") == 0
+    assert [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)] == [
+        "Keep (never auto-delete)", "Delete message…"]
+
+
+def test_covered_is_the_clicked_line_without_a_highlight(view):
+    a, b = msg(1, "a"), msg(2, "b")
+    view.show([a, b], {})
+    assert view.covered_messages("2.0") == [b]
+
+
+def test_covered_is_every_line_the_highlight_touches(view):
+    msgs = [msg(i, f"t{i}") for i in range(1, 5)]
+    view.show(msgs, {})
+    view.text.tag_add("sel", "2.3", "3.1")  # partly covers the first and last line
+    assert view.covered_messages("2.5") == [msgs[1], msgs[2]]
+
+
+def test_right_click_outside_the_highlight_covers_only_that_line(view):
+    msgs = [msg(i, f"t{i}") for i in range(1, 5)]
+    view.show(msgs, {})
+    view.text.tag_add("sel", "1.0", "3.0")  # lines 1 and 2
+    assert view.covered_messages("4.0") == [msgs[3]]
+
+
+def test_notice_lines_are_not_covered(view):
+    msgs = [msg(1, "a"), msg(2, "b")]
+    view.show(msgs, {})
+    view.append_notice("server up")
+    view.text.tag_add("sel", "1.0", "end")
+    assert view.covered_messages("1.0") == msgs
+    view.text.tag_remove("sel", "1.0", "end")
+    assert view.covered_messages("3.0") == []
+
+
+def test_delete_item_labels_and_callback(tk_root):
+    calls = []
+    v = LogView(tk_root, lambda p: None, on_delete_messages=calls.append)
+    one = [msg(1)]
+    menu = v.message_menu(one[0], one)
+    assert menu.entrycget(menu.index("end"), "label") == "Delete message…"
+    assert menu.entrycget(menu.index("end"), "state") == "normal"
+    covered = [msg(1), msg(2), kept(3)]
+    menu = v.message_menu(covered[0], covered)
+    assert menu.entrycget(menu.index("end"), "label") == "Delete 2 messages…"
+    menu.invoke(menu.index("end"))
+    assert calls == [covered]
+
+
+def test_delete_item_disabled_when_all_kept(tk_root):
+    v = LogView(tk_root, lambda p: None)
+    covered = [kept(1), kept(2)]
+    menu = v.message_menu(covered[0], covered)
+    assert menu.entrycget(menu.index("end"), "label") == "Delete message…"
+    assert menu.entrycget(menu.index("end"), "state") == "disabled"
 
 
 def test_search_highlights_file_name(view):

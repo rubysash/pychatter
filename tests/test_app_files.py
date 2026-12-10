@@ -324,6 +324,18 @@ def test_delete_logs_removes_received_file(app, peer, tmp_path, monkeypatch):
     assert file_id not in app.files._rows and controls == []  # nothing sent to the peer
 
 
+def test_delete_messages_removes_received_file_and_stops_transfer(app, peer, tmp_path, monkeypatch):
+    file_id = send_from_peer(app, peer, tmp_path, os.urandom(3000))
+    assert pump_all(app, peer, lambda: app_state(app, file_id) == "done" and peer.state(file_id) == "done")
+    stored = app.store.stored_path(app.store.file_messages()[0].file.disk)
+    assert stored.exists()
+    controls = []
+    monkeypatch.setattr(app.events, "send_control", lambda *a: controls.append(a))
+    app.delete_messages(app.store.file_messages())
+    assert app.store.file_messages() == [] and not stored.exists()
+    assert file_id not in app.files._rows and controls == []  # nothing sent to the peer
+
+
 def test_erase_cancels_transfer_and_removes_files(app, peer, tmp_path, monkeypatch, default_port):
     gate = Gate(monkeypatch, at=3)
     try:
@@ -476,4 +488,4 @@ def test_delete_file_survives_a_database_error(app, monkeypatch):
 
 
 def test_title_shows_version():
-    assert APP_TITLE.endswith("v2.7.1")
+    assert APP_TITLE.endswith("v2.8.0")

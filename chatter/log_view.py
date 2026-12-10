@@ -27,6 +27,7 @@ KEEP_TAG = "keep"
 KEEP_MARK = "★ "
 KEEP_LABEL = "Keep (never auto-delete)"
 DELETE_FILE_LABEL = "Delete file"
+DELETE_MESSAGE_LABEL = "Delete message…"
 FILE_ACTION_TAG = "fileaction"
 VIEW_ACTION = "view"
 _ACTION_PREFIX = "fa:"
@@ -51,8 +52,10 @@ class LogView(ttk.Frame):
                  on_need_more: Callable[[], None] | None = None,
                  on_keep: Callable[[Message, bool], None] | None = None,
                  on_file_action: Callable[[Message, str], None] | None = None,
-                 on_delete_file: Callable[[Message], None] | None = None):
+                 on_delete_file: Callable[[Message], None] | None = None,
+                 on_delete_messages: Callable[[list[Message]], None] | None = None):
         super().__init__(parent)
+        self._on_delete_messages = on_delete_messages
         self._on_peer_click = on_peer_click
         self._on_need_more = on_need_more
         self._on_keep = on_keep
@@ -265,9 +268,32 @@ class LogView(ttk.Frame):
                 return
         self._on_peer_click((message.peer or message.ip) if message else "")
 
-    def message_menu(self, message: Message) -> tk.Menu:
-        """The right-click menu of a message: the Keep (never auto-delete) checkbutton, and for
-        a file message Delete file (not once it is deleted)."""
+    def covered_messages(self, index: str) -> list[Message]:
+        """The messages a right-click at `index` acts on: when the highlight touches a message and
+        `index` lies inside it, every message any part of it touches, in log order; otherwise the
+        message at `index`. Notice lines and messages without an id are left out."""
+        ranges = self.text.tag_ranges("sel")
+        if ranges:
+            first, last = str(ranges[0]), str(ranges[1])
+            touched = [m for i, m in enumerate(self._messages) if self._touches(f"msg{i}", first, last)]
+            if touched and self.text.compare(first, "<=", index) and self.text.compare(index, "<", last):
+                return [m for m in touched if m.id is not None]
+        tags = self.text.tag_names(index)
+        for tag in tags:
+            if (match := _MSG_TAG.fullmatch(tag)) and int(match.group(1)) < len(self._messages):
+                message = self._messages[int(match.group(1))]
+                return [message] if message.id is not None else []
+        return []
+
+    def _touches(self, tag: str, first: str, last: str) -> bool:
+        """Whether `tag` is on any character between the indices `first` and `last`."""
+        return tag in self.text.tag_names(first) or bool(self.text.tag_nextrange(tag, first, last))
+
+    def message_menu(self, message: Message, covered: list[Message] | None = None) -> tk.Menu:
+        """The right-click menu of a message: the Keep (never auto-delete) checkbutton, for a file
+        message Delete file (not once it is deleted), and Delete message(s) for the `covered`
+        messages (default: just this one), counting those not marked Keep."""
+        covered = [message] if covered is None else covered
         if self._menu is not None:
             self._menu.destroy()
         menu = self._menu = tk.Menu(self.text, tearoff=0)
@@ -278,13 +304,17 @@ class LogView(ttk.Frame):
             deleted = message.file.state == "deleted"
             menu.add_command(label=DELETE_FILE_LABEL, state="disabled" if deleted else "normal",
                              command=lambda: self._on_delete_file and self._on_delete_file(message))
+        deletable = sum(not m.keep for m in covered)
+        menu.add_command(label=delete_messages_label(deletable), state="normal" if deletable else "disabled",
+                         command=lambda: self._on_delete_messages and self._on_delete_messages(covered))
         return menu
 
     def _on_right_click(self, event) -> None:
         message, _tags = self.message_at(event.x, event.y)
-        if message is None or message.id is None:
+        covered = self.covered_messages(self.text.index(f"@{event.x},{event.y}"))
+        if message is None or message.id is None or not covered:
             return
-        menu = self.message_menu(message)
+        menu = self.message_menu(message, covered)
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -304,6 +334,11 @@ class LogView(ttk.Frame):
             self.limit = _EXPANDED_LIMIT
             if self._on_need_more:
                 self._on_need_more()
+
+
+def delete_messages_label(count: int) -> str:
+    """The menu item for deleting `count` (not kept) messages."""
+    return DELETE_MESSAGE_LABEL if count < 2 else f"Delete {count} messages…"
 
 
 def _by_address(by_key: dict[str, str], addresses: dict[str, str]) -> dict[str, str]:

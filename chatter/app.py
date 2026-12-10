@@ -253,7 +253,8 @@ class ChatApp:
             0, minsize=e.height + SEARCH_GAP))
         self.log_view = LogView(body, self._on_log_peer_click, on_need_more=self.refresh,
                                 on_keep=self.set_keep, on_file_action=self.on_file_action,
-                                on_delete_file=self.on_delete_file)
+                                on_delete_file=self.on_delete_file,
+                                on_delete_messages=self.delete_messages)
         self.log_view.grid(row=1, column=0, sticky="nsew")
         self.message_input = MessageInput(body, self.send, on_attach=self.attach, on_paste=self.paste_image)
         self.message_input.grid(row=2, column=0, columnspan=2, pady=(8, 0), sticky="ew")
@@ -1044,6 +1045,27 @@ class ChatApp:
         if message.id is None or self.store.vault is None:
             return
         self.store.set_keep(message.id, keep)
+        self.refresh()
+
+    def delete_messages(self, messages: list[Message]) -> None:
+        """Delete the log messages the user picked, after asking; messages marked Keep (as
+        stored, not as the menu saw them) are skipped. Only this copy goes."""
+        if self.lock.is_locked or self.store.vault is None:
+            return
+        current = [m for m in (self.store.message(m.id) for m in messages if m.id is not None) if m]
+        ids = [m.id for m in current if not m.keep]
+        if not ids:
+            return
+        skipped = len(current) - len(ids)
+        question = ("Delete this message?" if len(ids) == 1 else f"Delete {len(ids)} messages?")
+        question += " Only your copy is deleted."
+        if skipped:
+            question += f" {skipped} kept message{' is' if skipped == 1 else 's are'} skipped."
+        if (not messagebox.askyesno("Delete messages", question)
+                or self.lock.is_locked):  # the idle lock fired while the dialog was open
+            return
+        self.store.delete_messages(ids)
+        self._file_call(self.files.prune)  # their transfers stop, telling no one
         self.refresh()
 
     def _search_log(self, address: str | None) -> tuple[list[Message], int]:
