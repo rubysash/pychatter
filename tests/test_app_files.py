@@ -488,4 +488,4 @@ def test_delete_file_survives_a_database_error(app, monkeypatch):
 
 
 def test_title_shows_version():
-    assert APP_TITLE.endswith("v2.8.0")
+    assert APP_TITLE.endswith("v2.8.1")

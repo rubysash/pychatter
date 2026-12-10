@@ -3,12 +3,13 @@ Python Chat Client so everything not going through big data collection server.
 
 ![PyChatter chat window with a sample conversation](docs/images/chat-window.png)
 
-*Sample conversation, made-up names and addresses. Each connection shows its nickname in its own color,
-after a green lock (encrypted) or a biohazard sign; your own messages are bold and start with →. One
+*Sample conversation, made-up names, addresses and files. Each connection shows its nickname in its own
+color, after a green lock (encrypted) or a biohazard sign; your own messages are bold and start with →. One
 connection has no password yet, so its row flashes red and the badge next to Lock reads "Some chats NOT
-encrypted". "Server on :6443" shows your server is listening. The log is searched for "potato": the
-heading counts the matches and they are highlighted; the ★ marks a message kept from auto-delete. Hovering
-a name in the log shows when the message was sent and from which IP.*
+encrypted". "Server on :6443" shows your server is listening. The ★ marks a message kept from auto-delete.
+File lines: a picture you sent, with its thumbnail; a received PDF ready to **Save as…**; and a 3.4 GB file
+waiting for **Accept** or **Decline** (too big to download by itself). Hovering a name in the log shows
+when the message was sent and from which IP.*
 
 ## Working now
 
@@ -18,7 +19,8 @@ a name in the log shows when the message was sent and from which IP.*
   screen (password, idle lock, Ctrl+L) protects the window.
 - Privacy at rest: contacts' addresses and every message's time and direction are encrypted on disk too,
   so a copy of `chat_app.db` doesn't say who you talk to or when. Per-contact auto-delete of old messages,
-  **Keep** for messages you want to hold on to, and **Settings > Erase everything…**.
+  **Keep** for messages you want to hold on to, **Delete message…** for one message or a highlighted range
+  (kept ones are skipped), and **Settings > Erase everything…**.
 - **Send files** to a contact with a password: 📎 **Attach…** or Ctrl+V for a screenshot. Received files
   get **Save as…**, and images also show a thumbnail in the log; received files are stored encrypted (see
   Send files).
@@ -148,8 +150,8 @@ locked PC can do this: it destroys the history without revealing it.
   gives way.
 - **Right-click** a connection for **Rename…**, **Set Password…**, **Auto-delete…** (see Privacy),
   **Color** and **Delete Connection…** (its messages are kept).
-- **Right-click** a message in the log for **Keep (never auto-delete)**; kept messages show a ★ before the
-  name.
+- **Right-click** a message in the log for **Keep (never auto-delete)** (kept messages show a ★ before the
+  name) and **Delete message…**. Highlight several lines first to delete them together (see Privacy).
 - **Passwords:** a connection with a password sends and receives encrypted messages. Agree on the password
   with the other person out of band (in person or by phone, not over this chat), then both of you right-click
   the other and choose **Set Password…** (same rules as the lock password). Leave both fields empty and
@@ -204,14 +206,15 @@ connection password (both sides need 2.7.0); senders who aren't your contacts ar
 - **Delete file:** right-click a file line and choose **Delete file**. The stored file is deleted and the
   line stays, reading `deleted`. A file still waiting or transferring is declined or cancelled first. A kept
   (★) file asks before it goes.
-- **Keep (never auto-delete)** works on file lines as on messages.
+- **Keep (never auto-delete)** and **Delete message…** work on file lines as on messages. Delete message…
+  removes the whole line and the stored file; a transfer still running stops without telling the other side.
 - **Where they're kept:** received files and your screenshots are stored encrypted in a `files` folder next
   to `chat_app.db`, each under its own random key, which is kept inside the file's encrypted line in
-  `chat_app.db`. They never exist unencrypted on your disk unless you **Save as…**. Auto-delete, Delete Logs,
-  Erase everything and Forgot password? delete them with their lines.
+  `chat_app.db`. They never exist unencrypted on your disk unless you **Save as…**. Auto-delete, Delete
+  message…, Delete Logs, Erase everything and Forgot password? delete them with their lines.
 - **What the other side is told:** only your own **Decline**, **Cancel** or **Delete file** on a file that
-  is still waiting or transferring. Auto-delete, Delete Logs, Erase everything and Forgot password? send
-  nothing; an offer nobody answers shows `not accepted` on the sender's side after 30 days.
+  is still waiting or transferring. Auto-delete, Delete message…, Delete Logs, Erase everything and Forgot
+  password? send nothing; an offer nobody answers shows `not accepted` on the sender's side after 30 days.
 - **Direct only** for now, like messages: the other person's server must be reachable (see Connecting to
   someone). Relay mode (planned) will carry files too.
 
@@ -260,9 +263,15 @@ the name and auto-delete leaves it alone. Delete Logs and Erase everything still
 Delete Logs' question says how many kept messages it will delete.
 
 **Delete messages.** Right-click a message and choose **Delete message…** to remove just that one from your
-log, or highlight a range of lines, right-click inside the highlight and choose **Delete N messages…**. Kept
-messages are never deleted this way; the question says how many are skipped. Only your copy goes, and a
-received file's stored copy goes with its line.
+log, or highlight a range of lines (drag across them, or click in the log and press Ctrl+A for everything
+shown), right-click inside the highlight and choose **Delete N messages…**. Every line the highlight touches
+counts, even partly. Kept messages are never deleted this way: the count leaves them out, the question says
+how many are skipped (`Delete 2 messages? Only your copy is deleted. 1 kept message is skipped.`), and the
+item is greyed out when everything highlighted is kept. Only your copy goes; the other person keeps theirs.
+A received file's stored copy goes with its line. Nothing happens while the app is locked. A new message
+redraws the log and clears the highlight, so highlight again if one arrives.
+
+![Right-click menu over three highlighted lines, one of them kept: Delete 2 messages…](docs/images/delete-messages.png)
 
 **Erase everything.** **Settings > Erase everything…** (only while unlocked) wipes your contacts, all chat
 history, saved connection passwords, the recent message ids, your settings (all but the idle-lock minutes)
@@ -278,8 +287,8 @@ look until you restart PyChatter, which then starts with the defaults.
 
 ![Settings > Erase everything dialog](docs/images/erase-dialog.png)
 
-**Deleting scrubs.** Delete Logs, Delete Connection, auto-delete, Forgot password? and Erase everything
-overwrite what they remove inside `chat_app.db`, so deleted rows don't linger in the file's free space.
+**Deleting scrubs.** Delete message…, Delete Logs, Delete Connection, auto-delete, Forgot password? and
+Erase everything overwrite what they remove inside `chat_app.db`, so deleted rows don't linger in the file's free space.
 
 **Hostname lookups.** When PyChatter looks up a contact's hostname it uses Windows' normal DNS, so whoever
 runs your DNS (usually your ISP or router) can see the names you look up. To encrypt those lookups, turn on
@@ -297,6 +306,11 @@ password). But anyone watching the network (your ISP, the owner of the network y
 IP is talking to theirs, when, and roughly how much. A file goes over a connection of its own that starts
 with a visible `PCF1` marker, and its size shows roughly the file's size. Encrypted DNS hides the name you
 looked up, not who you then connect to. Relay mode (planned) will hide who you talk to from your own network.
+
+## Changes in 2.8.1
+
+- README: new screenshots of the window (with file lines) and of the Delete messages menu, and Delete
+  message… is now mentioned wherever the README lists what deletes messages and files.
 
 ## Changes in 2.8.0
 
